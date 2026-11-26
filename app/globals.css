@@ -43,3 +43,16 @@
   .service-editor-item { grid-template-columns: minmax(0, 1fr); }
   .service-position { display: flex; align-items: center; gap: .65rem; padding: .6rem .9rem 0; }
 }
+
+.footer-credit {
+  margin-top: 1rem;
+  text-align: center;
+  font-size: .875rem;
+}
+.footer-credit a {
+  display: inline-block;
+  padding: .375rem .25rem;
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}

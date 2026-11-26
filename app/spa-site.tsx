@@ -50,7 +50,13 @@ export default function SpaSite({initialContent,initialLocale="es"}:{initialCont
         [t("¿Puedo cambiar mi cita?","Can I change my appointment?"),t("Escríbenos por WhatsApp con tu referencia para coordinar el cambio y revisar los horarios disponibles.","Message us on WhatsApp with your reference to arrange a change and check available times.")],
       ].map(([q,a],i)=><details key={i}><summary>{q}<Plus size={17}/></summary><p>{a}</p></details>)}</div></section>
     </main>
-    <footer className="site-footer"><div className="wrap footer-top"><Brand/><p>{t("Belleza que nace del cuidado.","Beauty begins with care.")}<br/><em>{t("Bienestar que se siente.","Wellness you can feel.")}</em></p><a href={settings.instagram} target="_blank" rel="noopener noreferrer" className="footer-social"><Instagram size={20}/>Instagram<ArrowUpRight size={16}/></a></div><div className="wrap footer-bottom"><span>© {new Date().getFullYear()} Sirley Gómez · Silhouette & Harmony</span><div><button onClick={()=>setPrivacy(true)}>{t("Privacidad","Privacy")}</button><a href="/admin">{t("Administración","Administration")}</a><span>{t("Precios en USD","Prices in USD")}</span></div></div></footer>
+    <footer className="site-footer"><div className="wrap footer-top"><Brand/><p>{t("Belleza que nace del cuidado.","Beauty begins with care.")}<br/><em>{t("Bienestar que se siente.","Wellness you can feel.")}</em></p><a href={settings.instagram} target="_blank" rel="noopener noreferrer" className="footer-social"><Instagram size={20}/>Instagram<ArrowUpRight size={16}/></a></div><div className="wrap footer-bottom"><span>© {new Date().getFullYear()} Sirley Gómez · Silhouette & Harmony</span><div><button onClick={()=>setPrivacy(true)}>{t("Privacidad","Privacy")}</button><a href="/admin">{t("Administración","Administration")}</a><span>{t("Precios en USD","Prices in USD")}</span></div></div>
+      <div className="wrap footer-credit">
+        <a href="https://github.com/NeyBg23" target="_blank" rel="noopener noreferrer">
+          {t("Desarrollado por NeyBg23", "Developed by NeyBg23")}
+        </a>
+      </div>
+    </footer>
     <a className="floating-whatsapp" href={wa} target="_blank" rel="noopener noreferrer" aria-label={t("Reservar por WhatsApp","Book on WhatsApp")}><MessageCircle size={24}/><span>WhatsApp</span></a>
     {booking!==null&&<Modal title={t("Reserva tu momento","Reserve your moment")} onClose={()=>setBooking(null)} lang={lang}><BookingForm content={content} initialService={booking} lang={lang}/></Modal>}
     {gift&&<Modal title={t("Un regalo, muy tuyo","A gift, made personal")} onClose={()=>setGift(null)} lang={lang}><GiftForm gift={gift} content={content} lang={lang}/></Modal>}
