@@ -2,9 +2,20 @@
 const reply = (body: Record<string, unknown>, status=200) => Response.json(body,{status,headers:{"Cache-Control":"no-store"}});
 Deno.serve(async (req) => {
   if (req.method !== "POST") return reply({error:"METHOD_NOT_ALLOWED"},405);
-  const legacy = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
-  const auth = req.headers.get("authorization");
-  if (!legacy || auth !== "Bearer "+legacy) return reply({error:"FORBIDDEN"},403);
+  // Modern Supabase server secret on apikey; fail closed, no legacy JWT dependency.
+  let expected: unknown;
+  try { expected = JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") ?? "{}").default; }
+  catch { return reply({error:"AUTH_CONFIGURATION_MISSING"},503); }
+  const supplied = req.headers.get("apikey");
+  if (typeof expected !== "string" || !expected.startsWith("sb_secret_"))
+    return reply({error:"AUTH_CONFIGURATION_MISSING"},503);
+  if (!supplied || !supplied.startsWith("sb_secret_") || supplied.length > 512)
+    return reply({error:"FORBIDDEN"},403);
+  const encoder = new TextEncoder();
+  const [aHash,bHash] = await Promise.all([expected,supplied].map(async value => new Uint8Array(await crypto.subtle.digest("SHA-256",encoder.encode(value)))));
+  let difference = 0;
+  for (let i = 0; i < aHash.length; i++) difference |= aHash[i] ^ bHash[i];
+  if (difference !== 0) return reply({error:"FORBIDDEN"},403);
   const secret = Deno.env.get("STRIPE_TEST_SECRET_KEY");
   if (!secret?.startsWith("sk_test_")) return reply({error:"TEST_KEY_MISSING_OR_INVALID"},503);
   try {
