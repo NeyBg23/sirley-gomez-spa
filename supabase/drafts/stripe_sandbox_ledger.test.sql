@@ -1,6 +1,8 @@
 -- Execute only after the DRAFT schema in an isolated PostgreSQL test DB.
 -- All test rows roll back. No calls to Stripe.
 begin;
+-- Execute the original suite as the actual backend role, not as the schema owner.
+set local role service_role;
 do $$
 declare
   fixture uuid;
@@ -49,6 +51,82 @@ begin
   exception when unique_violation then rejected := true;
   end;
   if not rejected then raise exception 'Duplicate event accepted'; end if;
+  -- Validate the order's immutable price/currency on a fresh fixture.
+  insert into public.stripe_test_orders(kind,title,amount_cents)
+    values('gift','Synthetic gift',2500) returning id into fixture;
+  rejected := false;
+  begin
+    insert into public.stripe_test_attempts(order_id,amount_cents) values(fixture,2499);
+  exception when foreign_key_violation then rejected := true;
+  end;
+  if not rejected then raise exception 'Altered order amount accepted'; end if;
+  rejected := false;
+  begin
+    insert into public.stripe_test_attempts(order_id,amount_cents,currency) values(fixture,2500,'eur');
+  exception when foreign_key_violation then rejected := true;
+  end;
+  if not rejected then raise exception 'Altered order currency accepted'; end if;
+  a := public.sg_test_claim_checkout(fixture);
+  update public.stripe_test_attempts set status='paid',
+    stripe_session_id='cs_test_paid_fixture',
+    stripe_payment_intent_id='pi_paid_fixture',paid_at=now() where id=a.id;
+  b := public.sg_test_claim_checkout(fixture);
+  if a.id <> b.id or b.status <> 'paid' then raise exception 'Paid order allowed a new attempt'; end if;
+  rejected := false;
+  begin
+    insert into public.stripe_test_attempts(order_id,amount_cents) values(fixture,2500);
+  exception when unique_violation then rejected := true;
+  end;
+  if not rejected then raise exception 'Second attempt after payment accepted'; end if;
+  rejected := false;
+  begin
+    update public.stripe_test_attempts set status='refunded',refunded_cents=500 where id=a.id;
+  exception when check_violation then rejected := true;
+  end;
+  if not rejected then raise exception 'Incomplete refund marked fully refunded'; end if;
+  update public.stripe_test_attempts set status='partially_refunded',refunded_cents=500 where id=a.id;
+  update public.stripe_test_attempts set status='refunded',refunded_cents=2500 where id=a.id;
+  b := public.sg_test_claim_checkout(fixture);
+  if a.id <> b.id or b.status <> 'refunded' then raise exception 'Refunded order allowed a new attempt'; end if;
+  rejected := false;
+  begin
+    perform public.sg_test_claim_checkout(gen_random_uuid());
+  exception when no_data_found then rejected := true;
+  end;
+  if not rejected then raise exception 'Missing order accepted'; end if;
   raise notice 'Stripe sandbox ledger contract PASS';
 end $$;
+-- Exercise the public roles directly (not only catalog privilege metadata).
+reset role;
+set local role anon;
+do $$
+begin
+  begin
+    perform id from public.stripe_test_orders;
+    raise exception 'anon can read test orders';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.sg_test_claim_checkout(gen_random_uuid());
+    raise exception 'anon can claim checkout';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
+set local role authenticated;
+do $$
+begin
+  begin
+    insert into public.stripe_test_events(event_id,event_type,provider_created_at,outcome)
+      values('evt_public_fake','checkout.session.completed',now(),'applied');
+    raise exception 'authenticated can insert event';
+  exception when insufficient_privilege then null;
+  end;
+  begin
+    perform public.sg_test_claim_checkout(gen_random_uuid());
+    raise exception 'authenticated can claim checkout';
+  exception when insufficient_privilege then null;
+  end;
+end $$;
+reset role;
 rollback;
