@@ -1,6 +1,9 @@
 // Stripe Checkout foundation. Not connected to any public or admin route yet.
 // Sandbox-only until the payment ledger, signed webhook and end-to-end tests exist.
 // All inputs MUST come from trusted server-side database records, not request bodies.
+// Callers must claim an attempt in the ledger before creating a session, verify the
+// configured Stripe account, and reconcile ambiguous outcomes before any new attempt.
+// An idempotently replayed creation response cannot prove the current session state.
 type CheckoutOrder = {
   kind: "appointment" | "gift";
   orderId: string;
@@ -11,25 +14,43 @@ type CheckoutOrder = {
 };
 type CheckoutSession = { id: string; url: string; expires_at: number };
 
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
 export async function createSandboxCheckout(
   order: CheckoutOrder,
   config: { secretKey: string; siteOrigin: string },
   send: typeof fetch = fetch,
 ): Promise<CheckoutSession> {
-  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!config.secretKey.startsWith("sk_test_") || !uuid.test(order.orderId) ||
-      !uuid.test(order.attemptId) || !Number.isSafeInteger(order.amountCents) ||
+  if (!order || !config || typeof config.secretKey !== "string" ||
+      !/^sk_test_[A-Za-z0-9_]+$/.test(config.secretKey) ||
+      typeof order.orderId !== "string" || !uuid.test(order.orderId) ||
+      typeof order.attemptId !== "string" || !uuid.test(order.attemptId) ||
+      !Number.isSafeInteger(order.amountCents) ||
       order.amountCents < 50 || order.amountCents > 1000000 ||
-      !order.name.trim() || order.name.length > 200 ||
+      typeof order.name !== "string" || !order.name.trim() || order.name.length > 200 ||
       !["appointment", "gift"].includes(order.kind) ||
       !["es", "en"].includes(order.locale)) {
     throw new Error("INVALID_CHECKOUT_CONFIGURATION");
   }
-  const origin = new URL(config.siteOrigin);
+
+  let origin: URL;
+  try {
+    if (typeof config.siteOrigin !== "string") throw new Error();
+    origin = new URL(config.siteOrigin);
+  } catch {
+    throw new Error("INVALID_SITE_ORIGIN");
+  }
   if (origin.protocol !== "https:" || origin.username || origin.password ||
       origin.pathname !== "/" || origin.search || origin.hash) {
     throw new Error("INVALID_SITE_ORIGIN");
   }
+
+  // PostgreSQL UUIDs are case-insensitive. Canonicalize before deriving keys
+  // or correlation metadata so one attempt cannot accidentally create two keys.
+  const orderId = order.orderId.toLowerCase();
+  const attemptId = order.attemptId.toLowerCase();
   const params = new URLSearchParams({
     mode: "payment",
     "payment_method_types[0]": "card",
@@ -38,33 +59,70 @@ export async function createSandboxCheckout(
     "line_items[0][price_data][product_data][name]": order.name,
     "line_items[0][quantity]": "1",
     "adaptive_pricing[enabled]": "false",
-    client_reference_id: order.orderId,
+    // Tax is a separate, later integration; this sandbox amount is the exact total.
+    "automatic_tax[enabled]": "false",
+    client_reference_id: orderId,
     "metadata[order_kind]": order.kind,
-    "metadata[order_id]": order.orderId,
-    "metadata[attempt_id]": order.attemptId,
+    "metadata[order_id]": orderId,
+    "metadata[attempt_id]": attemptId,
+    "payment_intent_data[metadata][order_kind]": order.kind,
+    "payment_intent_data[metadata][order_id]": orderId,
+    "payment_intent_data[metadata][attempt_id]": attemptId,
     locale: order.locale,
     success_url: origin.origin + "/payment/result?session_id={CHECKOUT_SESSION_ID}",
     cancel_url: origin.origin + "/payment/result?cancelled=1",
   });
-  const response = await send("https://api.stripe.com/v1/checkout/sessions", {
-    method: "POST",
-    headers: {
-      Authorization: "Bearer " + config.secretKey,
-      "Stripe-Version": "2026-11-18.endive",
-      "Idempotency-Key": "spa-checkout-" + order.attemptId,
-      "Content-Type": "application/x-www-form-urlencoded",
-    },
-    body: params,
-    signal: AbortSignal.timeout(15000),
-  });
+
+  let response: Response;
+  try {
+    response = await send("https://api.stripe.com/v1/checkout/sessions", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + config.secretKey,
+        "Stripe-Version": "2026-11-18.endive",
+        "Idempotency-Key": "spa-checkout-" + attemptId,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: params,
+      redirect: "error",
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch {
+    // Do not expose provider/network errors or automatically retry an ambiguous POST.
+    throw new Error("STRIPE_CHECKOUT_UNAVAILABLE");
+  }
   if (!response.ok) throw new Error("STRIPE_CHECKOUT_UNAVAILABLE");
-  const session = await response.json();
-  if (session.livemode !== false || typeof session.id !== "string" ||
-      !session.id.startsWith("cs_test_") || typeof session.url !== "string" ||
-      !Number.isSafeInteger(session.expires_at) || session.amount_total !== order.amountCents ||
-      session.currency !== "usd") throw new Error("INVALID_STRIPE_RESPONSE");
-  const checkout = new URL(session.url);
-  if (checkout.origin !== "https://checkout.stripe.com" || checkout.username || checkout.password)
+
+  let session: unknown;
+  try {
+    session = await response.json();
+  } catch {
+    throw new Error("INVALID_STRIPE_RESPONSE");
+  }
+  if (!isRecord(session) || session.object !== "checkout.session" ||
+      session.livemode !== false || session.mode !== "payment" ||
+      session.status !== "open" || session.payment_status !== "unpaid" ||
+      typeof session.id !== "string" || !/^cs_test_[A-Za-z0-9_]+$/.test(session.id) ||
+      typeof session.url !== "string" ||
+      typeof session.expires_at !== "number" || !Number.isSafeInteger(session.expires_at) ||
+      session.expires_at <= Math.floor(Date.now() / 1000) ||
+      session.amount_total !== order.amountCents || session.currency !== "usd" ||
+      session.client_reference_id !== orderId || !isRecord(session.metadata) ||
+      session.metadata.order_kind !== order.kind || session.metadata.order_id !== orderId ||
+      session.metadata.attempt_id !== attemptId) {
+    throw new Error("INVALID_STRIPE_RESPONSE");
+  }
+
+  let checkout: URL;
+  try {
+    checkout = new URL(session.url);
+  } catch {
     throw new Error("INVALID_CHECKOUT_URL");
+  }
+  if (checkout.origin !== "https://checkout.stripe.com" || checkout.username ||
+      checkout.password || checkout.pathname === "/") {
+    throw new Error("INVALID_CHECKOUT_URL");
+  }
+  // Never treat this response or the success redirect as payment confirmation.
   return { id: session.id, url: session.url, expires_at: session.expires_at };
 }
