@@ -1,0 +1,61 @@
+name: Stripe sandbox SQL checks
+on:
+  push:
+    branches: ['feature/stripe-payments']
+    paths:
+      - 'supabase/drafts/**'
+      - '.github/workflows/stripe-sandbox-sql.yml'
+permissions:
+  contents: read
+jobs:
+  isolated-sql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-ci-only
+          POSTGRES_DB: stripe_test
+        options: >-
+          --health-cmd "pg_isready -U postgres -d stripe_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run isolated SQL contract
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_sql() {
+            docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d stripe_test "$@"
+          }
+          run_sql <<'SQL'
+          create role anon nologin;
+          create role authenticated nologin;
+          create role service_role nologin bypassrls;
+          SQL
+          run_sql < supabase/drafts/stripe_sandbox_ledger.sql
+          run_sql < supabase/drafts/stripe_sandbox_ledger.test.sql
+          run_sql <<'SQL'
+          begin;
+          set local role service_role;
+          insert into public.stripe_test_orders(kind,title,amount_cents)
+            values ('gift','Synthetic gift',2500)
+            returning id as fixture_id \gset
+          select id as first_attempt from public.sg_test_claim_checkout(:'fixture_id'::uuid) \gset
+          select id as second_attempt from public.sg_test_claim_checkout(:'fixture_id'::uuid) \gset
+          select :'first_attempt' = :'second_attempt' as stable_claim \gset
+          \if :stable_claim
+            \echo SERVICE_ROLE_CLAIM=PASS
+          \else
+            \quit 1
+          \endif
+          rollback;
+          SQL
+          echo ISOLATED_SQL_CONTRACT=PASS
