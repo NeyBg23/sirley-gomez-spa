@@ -37,3 +37,48 @@ npm --prefix scripts/stripe-sql-qa test
   The return URL alone must never confirm a payment.
 - The current ledger supports appointment and gift orders. A separate package
   fulfillment policy, if needed, must be agreed and tested before launch.
+
+## Manual Sandbox smoke test (opt-in, Windows PowerShell)
+
+Run the following from a checkout of `feature/stripe-payments` using Node.js 24.
+First verify that the Stripe Dashboard is in Sirley Gómez Spa's Sandbox,
+then obtain the existing **test secret key** (`sk_test_`). Never send the
+key in a chat, put it in a command argument or save it to a file.
+
+```powershell
+$secret = Read-Host "Stripe TEST secret key (sk_test_)" -AsSecureString
+try {
+    ([System.Net.NetworkCredential]::new("", $secret).Password) |
+        node scripts/stripe-checkout-qa/sandbox-smoke.mjs --create
+} finally {
+    Remove-Variable secret -ErrorAction SilentlyContinue
+}
+```
+
+The masked input passes the secret to Node through private standard input,
+not through command history, command arguments, or an environment file.
+It is kept only in memory during the command. The script checks the
+configured account ID and `livemode=false` first. It creates one synthetic
+USD 1.00 card Checkout, repeats the identical successful POST with the same
+idempotency key, then retrieves that session to independently confirm the
+amount, status, and metadata. This creates Sandbox objects only, not a
+payment; the session is unpaid. No real booking, customer, production site,
+or hosted database is accessed. The return origin is example.com.
+
+On success, the terminal prints `SANDBOX_CHECKOUT_SMOKE=PASS` and a local
+Checkout URL. Do not share the URL or any key. At this point the next
+manual test is to open the URL and pay only with Stripe's synthetic card
+data. No real card should be used.
+
+On failure or an interrupted request, do not rerun blindly. Review the
+Sandbox and the synthetic attempt printed in the terminal first. A new run
+uses a new synthetic attempt. No automatic retry occurs on ambiguity.
+
+Offline regression for the smoke runner and Checkout helper:
+
+```sh
+node --test scripts/stripe-checkout-qa/*.test.mjs
+```
+
+These offline tests verify safety gates and mocked provider behavior. They
+do not establish that a real Sandbox session has been created.
