@@ -14,6 +14,25 @@ type CheckoutOrder = {
 };
 type CheckoutSession = { id: string; url: string; expires_at: number };
 
+// Error metadata is deliberately limited to HTTP status and a Stripe request ID.
+// Do not attach provider response bodies, URLs, credentials or raw errors.
+export class StripeCheckoutUnavailable extends Error {
+  readonly httpStatus?: number;
+  readonly requestId?: string;
+
+  constructor(response?: Response) {
+    super("STRIPE_CHECKOUT_UNAVAILABLE");
+    this.name = "StripeCheckoutUnavailable";
+    if (response) {
+      this.httpStatus = response.status;
+      const requestId = response.headers.get("request-id");
+      if (requestId && /^req_[A-Za-z0-9_]+$/.test(requestId) && requestId.length <= 128) {
+        this.requestId = requestId;
+      }
+    }
+  }
+}
+
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -53,7 +72,9 @@ export async function createSandboxCheckout(
   const attemptId = order.attemptId.toLowerCase();
   const params = new URLSearchParams({
     mode: "payment",
-    "payment_method_types[0]": "card",
+    // Endive removed payment_method_types from Session creation. The replacement
+    // filters eligible dynamic methods; verify Stripe actually returns card below.
+    "allowed_payment_method_types[0]": "card",
     "line_items[0][price_data][currency]": "usd",
     "line_items[0][price_data][unit_amount]": String(order.amountCents),
     "line_items[0][price_data][product_data][name]": order.name,
@@ -89,9 +110,9 @@ export async function createSandboxCheckout(
     });
   } catch {
     // Do not expose provider/network errors or automatically retry an ambiguous POST.
-    throw new Error("STRIPE_CHECKOUT_UNAVAILABLE");
+    throw new StripeCheckoutUnavailable();
   }
-  if (!response.ok) throw new Error("STRIPE_CHECKOUT_UNAVAILABLE");
+  if (!response.ok) throw new StripeCheckoutUnavailable(response);
 
   let session: unknown;
   try {
@@ -102,6 +123,8 @@ export async function createSandboxCheckout(
   if (!isRecord(session) || session.object !== "checkout.session" ||
       session.livemode !== false || session.mode !== "payment" ||
       session.status !== "open" || session.payment_status !== "unpaid" ||
+      !Array.isArray(session.payment_method_types) ||
+      session.payment_method_types.length !== 1 || session.payment_method_types[0] !== "card" ||
       typeof session.id !== "string" || !/^cs_test_[A-Za-z0-9_]+$/.test(session.id) ||
       typeof session.url !== "string" ||
       typeof session.expires_at !== "number" || !Number.isSafeInteger(session.expires_at) ||

@@ -2,7 +2,7 @@
 // uses Supabase or accepts a real payment method. No credentials on disk.
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { createSandboxCheckout } from "../../supabase/functions/spa-api/stripe-checkout.ts";
+import { createSandboxCheckout, StripeCheckoutUnavailable } from "../../supabase/functions/spa-api/stripe-checkout.ts";
 
 const EXPECTED_ACCOUNT = "acct_1UjkPlQ3GRVwfYIA";
 const STRIPE_API_VERSION = "2026-11-18.endive";
@@ -77,6 +77,8 @@ export async function runSandboxSmoke(key, send = fetch, report = () => {}) {
   if (session.object !== "checkout.session" || session.id !== first.id ||
       session.livemode !== false || session.mode !== "payment" ||
       session.status !== "open" || session.payment_status !== "unpaid" ||
+      !Array.isArray(session.payment_method_types) ||
+      session.payment_method_types.length !== 1 || session.payment_method_types[0] !== "card" ||
       session.amount_total !== AMOUNT_CENTS || session.currency !== "usd" ||
       session.client_reference_id !== order.orderId ||
       session.metadata?.order_id !== order.orderId ||
@@ -108,6 +110,10 @@ if (import.meta.main) {
       const safe = error instanceof Error && /^[A-Z_]+$/.test(error.message)
         ? error.message : "UNEXPECTED_SMOKE_ERROR";
       console.error("SANDBOX_CHECKOUT_SMOKE=FAIL:" + safe);
+      if (error instanceof StripeCheckoutUnavailable) {
+        if (error.httpStatus !== undefined) console.error("STRIPE_HTTP_STATUS=" + error.httpStatus);
+        if (error.requestId) console.error("STRIPE_REQUEST_ID=" + error.requestId);
+      }
       console.error("STOP: do not repeat blindly. Inspect Stripe Sandbox first.");
       process.exitCode = 1;
     }

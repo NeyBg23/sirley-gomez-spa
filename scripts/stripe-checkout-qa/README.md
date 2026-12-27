@@ -22,6 +22,9 @@ npm --prefix scripts/stripe-sql-qa test
 - The helper only accepts sandbox secret keys. The caller must use trusted
   database values, verify the configured Stripe account, and claim a stable
   attempt in the isolated ledger before sending a request.
+- The helper uses the Endive API's `allowed_payment_method_types` filter and
+  verifies that the response lists exactly card. Do not send the removed
+  `payment_method_types` parameter on Session creation.
 - The helper creates a card-only USD Checkout Session. It explicitly excludes
   automatic currency conversion and automatic tax for this exact-total
   sandbox contract. Tax and invoicing are not implemented in this phase.
@@ -70,6 +73,8 @@ Checkout URL. Do not share the URL or any key. At this point the next
 manual test is to open the URL and pay only with Stripe's synthetic card
 data. No real card should be used.
 
+On HTTP failure, the runner also reports a safe status and Stripe request ID
+when present, without printing the response body.
 On failure or an interrupted request, do not rerun blindly. Review the
 Sandbox and the synthetic attempt printed in the terminal first. A new run
 uses a new synthetic attempt. No automatic retry occurs on ambiguity.

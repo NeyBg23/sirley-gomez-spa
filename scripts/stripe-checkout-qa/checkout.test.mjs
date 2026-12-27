@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSandboxCheckout } from "../../supabase/functions/spa-api/stripe-checkout.ts";
+import { createSandboxCheckout, StripeCheckoutUnavailable } from "../../supabase/functions/spa-api/stripe-checkout.ts";
 
 const order = Object.freeze({
   kind: "appointment",
@@ -20,6 +20,7 @@ function fixture(overrides = {}) {
     url: "https://checkout.stripe.com/c/pay/cs_test_synthetic123#synthetic",
     expires_at: Math.floor(Date.now() / 1000) + 3600,
     livemode: false, mode: "payment", status: "open", payment_status: "unpaid",
+    payment_method_types: ["card"],
     amount_total: order.amountCents, currency: "usd",
     client_reference_id: order.orderId,
     metadata: { order_kind: order.kind, order_id: order.orderId, attempt_id: order.attemptId },
@@ -57,7 +58,7 @@ test("appointment: trusted amount and full server-side Checkout request", async 
   const body = new URLSearchParams(init.body);
   for (const [key, value] of Object.entries({
     mode: "payment",
-    "payment_method_types[0]": "card",
+    "allowed_payment_method_types[0]": "card",
     "line_items[0][price_data][currency]": "usd",
     "line_items[0][price_data][unit_amount]": "12500",
     "line_items[0][price_data][product_data][name]": order.name,
@@ -75,6 +76,7 @@ test("appointment: trusted amount and full server-side Checkout request", async 
     success_url: "https://example.invalid/payment/result?session_id={CHECKOUT_SESSION_ID}",
     cancel_url: "https://example.invalid/payment/result?cancelled=1",
   })) assert.equal(body.get(key), value, key);
+  assert.equal(body.has("payment_method_types[0]"), false);
   assert.deepEqual(Object.keys(result).sort(), ["expires_at", "id", "url"]);
   assert.equal(result.id, "cs_test_synthetic123");
   assert.equal(result.url, fixture().url);
@@ -168,6 +170,9 @@ for (const [name, changes] of Object.entries({
   "expired status": { status: "expired" },
   "already complete": { status: "complete" },
   "already paid": { payment_status: "paid" },
+  "card not eligible": { payment_method_types: [] },
+  "additional method": { payment_method_types: ["card", "us_bank_account"] },
+  "missing methods": { payment_method_types: undefined },
   "wrong order": { client_reference_id: "different" },
   "wrong metadata": { metadata: { order_kind: "appointment", order_id: order.orderId, attempt_id: "different" } },
   "missing metadata": { metadata: null },
@@ -208,3 +213,21 @@ for (const error of [new TypeError("private networking detail"), new DOMExceptio
     await assert.rejects(createSandboxCheckout(order, config, async () => { calls++; throw error; }), assertError("STRIPE_CHECKOUT_UNAVAILABLE"));
     assert.equal(calls, 1);
   });
+
+test("HTTP failure exposes only status and validated request ID, never the provider body", async () => {
+  const fake = async () => new Response("private provider details", {
+    status: 400, headers: { "Request-Id": "req_synthetic123" },
+  });
+  await assert.rejects(createSandboxCheckout(order, config, fake), (e) =>
+    e instanceof StripeCheckoutUnavailable && e.message === "STRIPE_CHECKOUT_UNAVAILABLE" &&
+    e.httpStatus === 400 && e.requestId === "req_synthetic123" &&
+    !JSON.stringify(e).includes("private provider details"));
+});
+
+test("HTTP failure discards invalid request ID", async () => {
+  const fake = async () => new Response("private", {
+    status: 400, headers: { "Request-Id": "not a request ID" },
+  });
+  await assert.rejects(createSandboxCheckout(order, config, fake), (e) =>
+    e instanceof StripeCheckoutUnavailable && e.httpStatus === 400 && e.requestId === undefined);
+});

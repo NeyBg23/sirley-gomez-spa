@@ -25,6 +25,9 @@ function provider(options = {}) {
       posts++;
       if (options.postError) throw new Error("fake network failure");
       const body = new URLSearchParams(init.body);
+      // Mimic Endive's rejection of the removed parameter.
+      assert.equal(body.has("payment_method_types[0]"), false);
+      assert.equal(body.get("allowed_payment_method_types[0]"), "card");
       if (!session || options.duplicate) {
         session = {
           object: "checkout.session", id: "cs_test_mock" + posts,
@@ -33,6 +36,7 @@ function provider(options = {}) {
           amount_total: Number(body.get("line_items[0][price_data][unit_amount]")),
           currency: body.get("line_items[0][price_data][currency]"),
           mode: body.get("mode"), livemode: false, status: "open", payment_status: "unpaid",
+          payment_method_types: ["card"],
           client_reference_id: body.get("client_reference_id"),
           metadata: {
             order_kind: body.get("metadata[order_kind]"),
@@ -81,6 +85,7 @@ for (const [name, options, code, count] of [
   ["duplicate session", { duplicate: true }, "IDEMPOTENCY_MISMATCH", 4],
   ["altered amount on readback", { readback: { amount_total: 200 } }, "SESSION_VERIFICATION_FAILED", 5],
   ["paid on readback", { readback: { payment_status: "paid" } }, "SESSION_VERIFICATION_FAILED", 5],
+  ["missing card on readback", { readback: { payment_method_types: [] } }, "SESSION_VERIFICATION_FAILED", 5],
   ["wrong metadata", { readback: { metadata: {} } }, "SESSION_VERIFICATION_FAILED", 5],
   ["live readback", { readback: { livemode: true } }, "SESSION_VERIFICATION_FAILED", 5],
   ["failed readback", { readbackStatus: 500 }, "SESSION_RETRIEVAL_FAILED", 5],
