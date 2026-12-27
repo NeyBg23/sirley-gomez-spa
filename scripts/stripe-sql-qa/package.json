@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "test": "node test.mjs && node --test webhook.test.mjs"
+    "test": "node test.mjs && node --test webhook.test.mjs webhook-replay.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "0.3.14"

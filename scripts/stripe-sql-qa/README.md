@@ -61,3 +61,59 @@ runner and then confirmed the same synthetic Session directly via Stripe
 API: `livemode=false`, `status=complete`, `payment_status=paid`,
 `amount_total=100`, `currency=usd`. This confirms Checkout but is not
 evidence of webhook delivery.
+
+## Manual Stripe CLI replay (Windows PowerShell, no new payment)
+
+Use Node.js 24 and the authorized Stripe CLI Sandbox profile for
+`acct_1UjkPlQ3GRVwfYIA`. Use the same paid, synthetic USD 1.00 Session from
+the earlier smoke test. The runner only makes read-only Stripe API requests,
+seeds a fresh in-memory ledger, and listens on loopback (port 4242).
+It refuses live keys, other accounts, non-synthetic/unpaid Sessions,
+ambiguous event discovery and unexpected snapshot versions. No production
+database, new Checkout Session, real card or hosted webhook is involved.
+
+In the first terminal, from the repository root:
+```powershell
+git pull --ff-only
+npm.cmd --prefix scripts/stripe-sql-qa ci --ignore-scripts --no-audit --no-fund
+stripe listen --events=checkout.session.completed --forward-to http://127.0.0.1:4242/webhook
+```
+If needed, authenticate the CLI and confirm its Sandbox account first.
+Keep this terminal open and copy its dedicated `whsec_` secret privately.
+
+In a second terminal, from the repository root, substitute the previously
+paid Session ID (not the Checkout URL) for SESSION_ID. Enter the Sandbox
+secret key and the **CLI** signing secret using masked input, never in a
+command argument, chat message, screenshot or saved configuration.
+```powershell
+$sk = Read-Host "Stripe TEST secret key (sk_test_)" -AsSecureString
+$wh = Read-Host "Stripe CLI signing secret (whsec_)" -AsSecureString
+try {
+    @(
+        [System.Net.NetworkCredential]::new("", $sk).Password
+        [System.Net.NetworkCredential]::new("", $wh).Password
+    ) | node scripts/stripe-sql-qa/webhook-replay.mjs --replay SESSION_ID
+} finally {
+    Remove-Variable sk,wh -ErrorAction SilentlyContinue
+}
+```
+
+Wait for `LOCAL_LISTENER_READY` and `EVENT_ID`. In a third terminal
+using the same Sandbox CLI profile, replay the reported event:
+```powershell
+stripe events resend EVENT_ID
+```
+Wait for `WEBHOOK_APPLIED=PASS`, `LEDGER_STATUS=paid`,
+`LEDGER_EVENT_COUNT=1`, and `WEBHOOK_HTTP_STATUS=200`. Replay the same
+event once more and expect `WEBHOOK_DUPLICATE=PASS`, unchanged paid
+status, exactly one applied receipt and HTTP 200. Stop both listeners
+with Ctrl+C when finished; the in-memory ledger is discarded.
+If the command cannot find or forward the existing event, stop for
+diagnosis; do not create another payment or register a remote destination
+as a workaround. Do not share secrets or event payloads.
+
+The offline replay driver tests use fake Stripe readbacks, actual local
+HTTP deliveries with synthetic signatures, and the real isolated SQL
+contract. They do not prove actual Stripe CLI delivery; that is the
+purpose of this manual step. Concurrent PostgreSQL sessions and business
+fulfillment remain separate deployment gates.
