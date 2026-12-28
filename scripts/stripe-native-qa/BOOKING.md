@@ -1,6 +1,8 @@
 # Automatic paid booking — Sandbox-only draft
 
-Approved workflow: Sirley configures working days and hours; customers
+Historical automatic-booking draft (superseded by the manual approval
+requirement; see [APPROVAL_PREVIEW.md](APPROVAL_PREVIEW.md)).
+Earlier workflow: Sirley configures working days and hours; customers
 choose an available single-session treatment and pay its full catalog
 price in USD; verified successful payment confirms their reservation
 automatically, without a manual approval. Existing manual reservations
