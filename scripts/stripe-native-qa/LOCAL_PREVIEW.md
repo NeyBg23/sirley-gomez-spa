@@ -1,5 +1,8 @@
 # Local browser and real Stripe Sandbox lab (opt-in; never production)
 
+**Historical automatic flow.** For the current requirement (Sirley must
+approve before payment), use [APPROVAL_PREVIEW.md](APPROVAL_PREVIEW.md).
+
 Use the existing public BookingForm's private preview variant and the
 existing payment result component against an independent local HTTP server,
 the actual draft SQL over a disposable native PostgreSQL 17 cluster, and
@@ -24,7 +27,7 @@ From the existing temporary checkout of `feature/stripe-payments`:
 git pull --ff-only
 npm.cmd --prefix scripts/stripe-native-qa ci --ignore-scripts --no-audit --no-fund
 stripe get /v1/account | ConvertFrom-Json | Select-Object id
-stripe listen --events=checkout.session.completed,checkout.session.expired --forward-to http://127.0.0.1:4242/webhook
+stripe listen --events "checkout.session.completed,checkout.session.expired" --forward-to http://127.0.0.1:4242/webhook
 ```
 
 Check the account is Sirley Gómez Spa Sandbox
