@@ -54,8 +54,10 @@ completion, including assertion failures after startup. If stopping
 fails, the temporary database is retained for diagnosis rather than
 deleting active database files. Hard process termination can interrupt
 cleanup; never point this runner at another cluster.
-Expect `NATIVE_CONCURRENCY_CHECKS=12` (eight concurrency scenarios plus
-four setup/cleanup checks) and `NATIVE_CONCURRENCY_QA=PASS`.
+The automatic booking extension now runs within the same native cluster.
+Expect `NATIVE_CONCURRENCY_CHECKS=26` (the original 12 plus 14 booking
+contract checks) and `NATIVE_CONCURRENCY_QA=PASS`. See [booking design and
+test evidence](BOOKING.md).
 
 ## Recorded baseline (2026-12-28)
 

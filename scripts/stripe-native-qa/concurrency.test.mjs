@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import EmbeddedPostgres from "embedded-postgres";
+import { runBookingContract } from "./booking-contract.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "sirley-stripe-native-qa-"));
 const dataDir = join(root, "pgdata");
@@ -222,6 +223,7 @@ try {
     assert.deepEqual(await receipts(f),[{event_id:f.event,outcome:"review"}]);
     check("REVIEW_RACE_BLOCKS_NEW_CLAIM");
   }
+  await runBookingContract({o,a,b,race,check});
   complete = true;
 } catch (err) {
   console.error("NATIVE_CONCURRENCY_ERROR",err?.message ?? "Cluster failed to start");
