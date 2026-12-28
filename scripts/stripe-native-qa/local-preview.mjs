@@ -14,6 +14,7 @@ import EmbeddedPostgres from "embedded-postgres";
 import { build } from "esbuild";
 import { createBookingService } from "../../supabase/functions/spa-api/stripe-booking.ts";
 import { fixture } from "./local-preview-fixture.ts";
+import { approvalSchema,createApprovalGate } from "./approval-gate.mjs";
 
 export const ORIGIN="http://127.0.0.1:4242";
 const HERE=fileURLToPath(new URL(".",import.meta.url));
@@ -31,8 +32,8 @@ async function freePort(){
   await new Promise((ok,no)=>s.close(err=>err?no(err):ok()));
   return p;
 }
-async function bundle(){
-  const result=await build({entryPoints:[join(HERE,"local-preview-entry.tsx")],absWorkingDir:REPO,
+async function bundle(approvalRequired){
+  const result=await build({entryPoints:[join(HERE,approvalRequired?"approval-preview-entry.tsx":"local-preview-entry.tsx")],absWorkingDir:REPO,
     bundle:true,platform:"browser",format:"iife",jsx:"automatic",write:false,minify:true,
     define:{"process.env.NODE_ENV":'"production"'},logLevel:"silent",
     plugins:[{name:"qa-local-resolve",setup(b){
@@ -49,7 +50,7 @@ async function body(req){
   try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new Error("INVALID_REQUEST");}
 }
 const html=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Sirley Gómez Spa – Local Sandbox</title><link rel="stylesheet" href="/qa.css"><script defer src="/qa.js"></script></head><body><div id="root"></div></body></html>`;
-export async function startLocalPreview({secretKey,signingSecret,send=fetch,report=()=>{}}){
+export async function startLocalPreview({secretKey,signingSecret,send=fetch,report=()=>{},approvalRequired=false}){
   assert.match(secretKey,/^sk_test_[A-Za-z0-9_]+$/);
   assert.match(signingSecret,/^whsec_[A-Za-z0-9_]+$/);
   const root=await mkdtemp(join(tmpdir(),"sirley-local-preview-")),dataDir=join(root,"pgdata");
@@ -86,6 +87,7 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
       await c.query("begin;\n"+await sql("supabase/migrations/20261024215716_spa_initial_schema.sql")+"\ncommit;");
       for(const f of ["stripe_sandbox_ledger.sql","stripe_sandbox_webhook.sql","stripe_sandbox_booking_holds.sql"])await c.query(await sql("supabase/drafts/"+f));
       await c.query("insert into public.site_content(key,payload) values('main',$1)",[fixture]);
+      if(approvalRequired)await c.query(approvalSchema);
     });
     const q=(text,args=[])=>run("service",c=>one(c,text,args));
     const date=(await q("select ((now() at time zone 'America/New_York')::date+2)::text as d")).d;
@@ -102,9 +104,10 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
     };
     const service=createBookingService(ledger,{secretKey,signingSecret,siteOrigin:ORIGIN,localQa:true},send);
     await service.verifyAccount();report("SANDBOX_ACCOUNT_AND_MODE=PASS");
-    const js=await bundle();
-    const css=(await readFile(join(REPO,"app/globals.css"),"utf8")).replace(/^\s*@import[^;]*;/gm,"");
+    const js=await bundle(approvalRequired);
+    const css=(await readFile(join(REPO,"app/globals.css"),"utf8")).replace(/^\s*@import[^\r\n]*$/gm,"");
     const hash=createHash("sha256").update("sirley-gomez-spa|0000000000").digest("hex");
+    const gate=approvalRequired?createApprovalGate({q,run,service,date,hash,report}):null;
     const counts=async()=>q(`select count(*) filter(where ap.status='confirmed')::int as confirmed,
       count(*) filter(where ap.status='cancelled')::int as expired,
       (select count(*)::int from public.stripe_test_events where outcome='applied' and event_type='checkout.session.completed') as paid_events
@@ -126,7 +129,7 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
           }
           return;
         }
-        if(req.method==="GET"&&["/","/sandbox/booking","/payment/result"].includes(path)){
+        if(req.method==="GET"&&["/","/sandbox/booking","/payment/result",...(gate?["/sandbox/operator"]:[])].includes(path)){
           res.writeHead(200,{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store","Referrer-Policy":"no-referrer",
             "Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"});
           res.end(html);return;
@@ -143,11 +146,18 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
           }
           safeJson(res,200,{slots,revision:1,timezone:"America/New_York"});return;
         }
+        if(gate&&req.method==="POST"&&path.startsWith("/api/qa/")){
+          if(req.headers.origin!==ORIGIN||req.headers["sec-fetch-site"]==="cross-site"){safeJson(res,403,{error:"FORBIDDEN"});return;}
+          const d=await body(req);
+          await gate.route({path,req,d,reply:(status,data)=>safeJson(res,status,data)});return;
+        }
         if(req.method==="POST"&&["/api/sandbox/booking/start","/api/sandbox/booking/status"].includes(path)){
           if(req.headers.origin!==ORIGIN||req.headers["sec-fetch-site"]==="cross-site"){safeJson(res,403,{error:"FORBIDDEN"});return;}
           const d=await body(req);
           if(!d||!uuid.test(d.requestId??"")){safeJson(res,400,{error:"INVALID_REQUEST"});return;}
+          if(gate&&path.endsWith("start")){safeJson(res,403,{error:"APPROVAL_REQUIRED"});return;}
           if(path.endsWith("status")){
+            if(gate&&(await gate.read(d.requestId))?.state!=="approved"){safeJson(res,403,{error:"APPROVAL_REQUIRED"});return;}
             const result=await service.getStatus(d.requestId);
             safeJson(res,result?200:404,result??{error:"NOT_FOUND"});return;
           }
@@ -174,17 +184,19 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
     server.requestTimeout=30000;server.headersTimeout=10000;
     await new Promise((ok,no)=>{server.once("error",no);server.listen(4242,"127.0.0.1",ok);});
     report("ISOLATED_POSTGRES=PASS");report("LOCAL_PREVIEW_READY="+ORIGIN+"/sandbox/booking?lang=es");report("QA_DATE="+date);
-    return {date,origin:ORIGIN,close,counts};
+    if(gate){report("APPROVAL_GATE=ON");report("OPERATOR_READY="+ORIGIN+"/sandbox/operator");}
+    return {date,origin:ORIGIN,close,counts,operatorToken:gate?.token};
   }catch(e){await close().catch(()=>{});throw e;}
 }
 if(import.meta.main){
-  if(process.argv.length!==3||process.argv[2]!=="--sandbox"||process.stdin.isTTY){
+  if(process.argv.length!==3||!["--sandbox","--approval-sandbox"].includes(process.argv[2])||process.stdin.isTTY){
     console.error("STOP: run with --sandbox and two private keys via stdin.");process.exitCode=1;
   }else{
     try{
       const keys=readFileSync(0,"utf8").trim().split(/\r?\n/);
       if(keys.length!==2)throw new Error("PRIVATE_INPUT_REQUIRED");
-      const qa=await startLocalPreview({secretKey:keys[0].trim(),signingSecret:keys[1].trim(),report:console.log});
+      const qa=await startLocalPreview({secretKey:keys[0].trim(),signingSecret:keys[1].trim(),approvalRequired:process.argv[2]==="--approval-sandbox",report:console.log});
+      if(qa.operatorToken)console.log("PRIVATE_OPERATOR_TOKEN="+qa.operatorToken+" (local only; do not share)");
       console.log("Use only the synthetic form data and Stripe test card. Keep this terminal open.");
       let stopping=false;process.on("SIGINT",async()=>{if(stopping)return;stopping=true;try{await qa.close();}catch{console.error("LOCAL_CLEANUP=FAIL");process.exitCode=1;}});
     }catch{console.error("LOCAL_PREVIEW=FAIL: check Sandbox account, Node, dependencies and free port 4242. Do not retry payment blindly.");process.exitCode=1;}
