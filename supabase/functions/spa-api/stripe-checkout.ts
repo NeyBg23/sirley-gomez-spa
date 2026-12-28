@@ -40,7 +40,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 export async function createSandboxCheckout(
   order: CheckoutOrder,
-  config: { secretKey: string; siteOrigin: string },
+  config: { secretKey: string; siteOrigin: string; localQa?: true },
   send: typeof fetch = fetch,
 ): Promise<CheckoutSession> {
   if (!order || !config || typeof config.secretKey !== "string" ||
@@ -65,7 +65,8 @@ export async function createSandboxCheckout(
   } catch {
     throw new Error("INVALID_SITE_ORIGIN");
   }
-  if (origin.protocol !== "https:" || origin.username || origin.password ||
+  const localQa = config.localQa === true && order.expiresAt !== undefined && origin.origin === "http://127.0.0.1:4242";
+  if ((!localQa && origin.protocol !== "https:") || origin.username || origin.password ||
       origin.pathname !== "/" || origin.search || origin.hash) {
     throw new Error("INVALID_SITE_ORIGIN");
   }

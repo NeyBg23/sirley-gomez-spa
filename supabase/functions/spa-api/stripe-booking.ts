@@ -8,7 +8,7 @@ const VERSION = "2026-11-18.endive";
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const record = (x: unknown): x is Record<string, unknown> => x !== null && typeof x === "object" && !Array.isArray(x);
 
-export type BookingConfig = { secretKey: string; signingSecret: string; siteOrigin: string };
+export type BookingConfig = { secretKey: string; signingSecret: string; siteOrigin: string; localQa?: true };
 export function sandboxBookingConfig(env: (key: string) => string | undefined): BookingConfig | null {
   if (env("STRIPE_SANDBOX_BOOKING_ENABLED") !== "true") return null;
   const secretKey = env("STRIPE_SANDBOX_SECRET_KEY"), signingSecret = env("STRIPE_SANDBOX_WEBHOOK_SECRET");
@@ -170,6 +170,6 @@ export function createBookingService(ledger: BookingLedger, config: BookingConfi
       throw new Error("BOOKING_STRIPE_MISMATCH");
     return ledger.expired(input);
   }
-  return {start,getStatus,webhook:(request:Request)=>handleSandboxWebhook(request,config.signingSecret,
+  return {start,getStatus,verifyAccount,webhook:(request:Request)=>handleSandboxWebhook(request,config.signingSecret,
     applyPaid,Math.floor(Date.now()/1000),applyExpired)};
 }

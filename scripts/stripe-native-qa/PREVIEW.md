@@ -115,3 +115,10 @@ cancellation/refunds, package or gift card fulfillment, tax or invoicing
 has been enabled. Keep both flags OFF until a separately authorized
 isolated test, and require explicit subsequent approvals for production
 deployment and live payments.
+
+## Local browser lab
+
+[LOCAL_PREVIEW.md](LOCAL_PREVIEW.md) describes the subsequent isolated
+loopback lab reusing the actual booking/result components. Offline Chromium
+QA passed with simulated Stripe; real Sandbox payment/expiry and the hosted
+preview remain separately gated.
