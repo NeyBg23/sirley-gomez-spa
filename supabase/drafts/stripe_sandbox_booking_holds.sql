@@ -43,7 +43,7 @@ declare
 begin
   if p_request_id is null or p_service_id is null or p_service_id !~ '^[a-z0-9-]{1,60}$'
      or p_date is null or not isfinite(p_date) or p_start is null or p_start not between 0 and 1439
-     or p_start % 15 <> 0 or p_customer is null or char_length(p_customer) not between 2 and 100
+     or p_customer is null or char_length(p_customer) not between 2 and 100
      or p_phone is null or char_length(p_phone) not between 7 and 30 or p_phone !~ '^[+0-9 ().-]+$'
      or p_email is null or char_length(p_email) > 150
      or p_locale is null or p_locale not in ('es','en')
@@ -104,6 +104,7 @@ begin
      or p_date > local_now::date+90
      or not coalesce(settings->'days' @> jsonb_build_array(extract(dow from p_date)::integer),false)
      or coalesce(settings->'blockedDates' @> jsonb_build_array(to_char(p_date,'YYYY-MM-DD')),true)
+     or p_start % 15 <> coalesce((extract(hour from (settings->>'open')::time)*60+extract(minute from (settings->>'open')::time))::integer % 15,-1)
      or p_start < coalesce(extract(hour from (settings->>'open')::time)*60+extract(minute from (settings->>'open')::time),1440)
      or p_start+duration_minutes > coalesce(extract(hour from (settings->>'close')::time)*60+extract(minute from (settings->>'close')::time),0)
      or expiry >= (starts_at at time zone 'America/New_York') then
@@ -302,4 +303,29 @@ $$;
 revoke all on function public.sg_test_release_expired_booking(text,timestamptz,uuid,uuid,text,integer,text,text,text,boolean)
   from public,anon,authenticated,service_role;
 grant execute on function public.sg_test_release_expired_booking(text,timestamptz,uuid,uuid,text,integer,text,text,text,boolean) to service_role;
+-- Atomic non-PII projection for trusted preview/status and webhook adapters.
+create function public.sg_test_read_booking_hold(p_request_id uuid)
+returns jsonb language sql stable security invoker set search_path='' as $$
+  select jsonb_build_object(
+    'requestId',h.request_id,'orderId',h.order_id,'attemptId',h.attempt_id,
+    'amountCents',o.amount_cents,'name',o.title,'locale',ap.locale,
+    'expiresAt',extract(epoch from h.checkout_expires_at)::bigint,
+    'sessionId',a.stripe_session_id,'attemptStatus',a.status,'appointmentStatus',ap.status,
+    'review',exists(select 1 from public.stripe_test_events e where e.order_id=h.order_id and e.outcome='review'),
+    'reference',ap.reference
+  )
+  from public.stripe_test_booking_holds h
+  join public.stripe_test_orders o on o.id=h.order_id
+  join public.stripe_test_attempts a on a.id=h.attempt_id and a.order_id=h.order_id
+  join public.appointments ap on ap.id=h.appointment_id
+  where h.request_id=p_request_id;
+$$;
+create function public.sg_test_read_booking_order(p_order_id uuid,p_attempt_id uuid)
+returns jsonb language sql stable security invoker set search_path='' as $$
+  select public.sg_test_read_booking_hold(h.request_id) from public.stripe_test_booking_holds h
+    where h.order_id=p_order_id and h.attempt_id=p_attempt_id;
+$$;
+revoke all on function public.sg_test_read_booking_hold(uuid) from public,anon,authenticated,service_role;
+revoke all on function public.sg_test_read_booking_order(uuid,uuid) from public,anon,authenticated,service_role;
+grant execute on function public.sg_test_read_booking_hold(uuid),public.sg_test_read_booking_order(uuid,uuid) to service_role;
 commit;

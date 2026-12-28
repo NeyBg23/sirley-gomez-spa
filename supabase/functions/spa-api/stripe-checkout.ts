@@ -11,6 +11,7 @@ type CheckoutOrder = {
   amountCents: number;
   name: string;
   locale: "es" | "en";
+  expiresAt?: number; // immutable deadline from booking hold; legacy smoke omits it
 };
 type CheckoutSession = { id: string; url: string; expires_at: number };
 
@@ -50,7 +51,10 @@ export async function createSandboxCheckout(
       order.amountCents < 50 || order.amountCents > 1000000 ||
       typeof order.name !== "string" || !order.name.trim() || order.name.length > 200 ||
       !["appointment", "gift"].includes(order.kind) ||
-      !["es", "en"].includes(order.locale)) {
+      !["es", "en"].includes(order.locale) ||
+      (order.expiresAt !== undefined && (!Number.isSafeInteger(order.expiresAt) ||
+        order.expiresAt < Math.floor(Date.now()/1000)+1800 ||
+        order.expiresAt > Math.floor(Date.now()/1000)+86400))) {
     throw new Error("INVALID_CHECKOUT_CONFIGURATION");
   }
 
@@ -94,6 +98,14 @@ export async function createSandboxCheckout(
     cancel_url: origin.origin + "/payment/result?cancelled=1",
   });
 
+  if (order.expiresAt !== undefined) {
+    params.set("expires_at", String(order.expiresAt));
+    // The private preview uses its per-tab request capability, not a Stripe
+    // session ID in the return URL. Preserve the selected language.
+    params.set("success_url",origin.origin+"/payment/result?lang="+order.locale);
+    params.set("cancel_url",origin.origin+"/payment/result?lang="+order.locale+"&cancelled=1");
+  }
+
   let response: Response;
   try {
     response = await send("https://api.stripe.com/v1/checkout/sessions", {
@@ -129,6 +141,7 @@ export async function createSandboxCheckout(
       typeof session.url !== "string" ||
       typeof session.expires_at !== "number" || !Number.isSafeInteger(session.expires_at) ||
       session.expires_at <= Math.floor(Date.now() / 1000) ||
+      (order.expiresAt !== undefined && session.expires_at !== order.expiresAt) ||
       session.amount_total !== order.amountCents || session.currency !== "usd" ||
       session.client_reference_id !== orderId || !isRecord(session.metadata) ||
       session.metadata.order_kind !== order.kind || session.metadata.order_id !== orderId ||

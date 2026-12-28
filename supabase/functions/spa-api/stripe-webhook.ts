@@ -26,6 +26,10 @@ export type PaidCheckout = {
 };
 export type LedgerOutcome = "applied" | "ignored" | "review" | "duplicate";
 export type ApplyPaidCheckout = (input: PaidCheckout) => Promise<LedgerOutcome>;
+export type ExpiredCheckout = Omit<PaidCheckout,"p_payment_intent_id"|"p_order_kind"> & {
+  p_status: "expired"; p_payment_status: "unpaid";
+};
+export type ApplyExpiredCheckout = (input: ExpiredCheckout) => Promise<LedgerOutcome>;
 
 const reply = (status: number, outcome: string) =>
   Response.json({ outcome }, { status, headers: { "Cache-Control": "no-store" } });
@@ -93,6 +97,7 @@ export async function handleSandboxWebhook(
   signingSecret: string,
   apply: ApplyPaidCheckout,
   nowSeconds = Math.floor(Date.now() / 1000),
+  applyExpired?: ApplyExpiredCheckout,
 ): Promise<Response> {
   if (request.method !== "POST") return reply(405, "method_not_allowed");
   if (typeof signingSecret !== "string" || signingSecret.length > 512 ||
@@ -123,13 +128,15 @@ export async function handleSandboxWebhook(
 
   // Other event types, including PaymentIntent events, cannot independently
   // trigger fulfillment; delayed methods/refunds are not implemented here.
-  if (event.type !== "checkout.session.completed") return reply(200, "ignored");
+  const expired = event.type === "checkout.session.expired" && !!applyExpired;
+  if (event.type !== "checkout.session.completed" && !expired) return reply(200, "ignored");
   if (!record(event.data) || !record(event.data.object)) return reply(400, "invalid_checkout");
   const session = event.data.object;
   if (session.object !== "checkout.session" || session.livemode !== false ||
-      session.mode !== "payment" || session.status !== "complete" ||
+      session.mode !== "payment" || session.status !== (expired ? "expired" : "complete") ||
       !identifier(session.id, /^cs_test_[A-Za-z0-9_]+$/)) return reply(400, "invalid_checkout");
-  if (session.payment_status !== "paid") {
+  if (expired && session.payment_status !== "unpaid") return reply(400, "invalid_checkout");
+  if (!expired && session.payment_status !== "paid") {
     return session.payment_status === "unpaid" || session.payment_status === "no_payment_required"
       ? reply(200, "ignored") : reply(400, "invalid_checkout");
   }
@@ -144,27 +151,29 @@ export async function handleSandboxWebhook(
       typeof meta.attempt_id !== "string" || !uuid.test(meta.attempt_id) ||
       (meta.order_kind !== "appointment" && meta.order_kind !== "gift") ||
       session.client_reference_id !== meta.order_id ||
-      !identifier(session.payment_intent, /^pi_[A-Za-z0-9_]+$/) ||
+      (!expired && !identifier(session.payment_intent, /^pi_[A-Za-z0-9_]+$/)) ||
       typeof session.amount_total !== "number" || !Number.isSafeInteger(session.amount_total) ||
       session.amount_total < 50 || session.amount_total > 1000000 || session.currency !== "usd") {
     return reply(400, "invalid_checkout");
   }
 
+  if (expired && meta.order_kind !== "appointment") return reply(200, "ignored");
   // Only minimal correlation fields cross into the database. No PII, raw
   // event body, signing secret, or Checkout URL is persisted.
   try {
-    const outcome = await apply({
+    const common = {
       p_event_id: event.id,
       p_provider_created_at: new Date(event.created * 1000).toISOString(),
       p_order_id: meta.order_id,
       p_attempt_id: meta.attempt_id,
-      p_order_kind: meta.order_kind,
       p_session_id: session.id,
-      p_payment_intent_id: session.payment_intent,
       p_amount_cents: session.amount_total,
-      p_currency: "usd",
-      p_livemode: false,
-    });
+      p_currency: "usd" as const,
+      p_livemode: false as const,
+    };
+    const outcome = expired
+      ? await applyExpired!({...common,p_status:"expired",p_payment_status:"unpaid"})
+      : await apply({...common,p_order_kind:meta.order_kind,p_payment_intent_id:session.payment_intent as string});
     if (outcome !== "applied" && outcome !== "ignored" && outcome !== "review" && outcome !== "duplicate")
       return reply(503, "ledger_unavailable");
     // Acknowledge only after the transaction commits (including durable reviews).

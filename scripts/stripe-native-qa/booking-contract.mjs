@@ -76,9 +76,10 @@ export async function runBookingContract({o,a,b,race,check}) {
   const manual=(await one(a,`insert into public.appointments(reference,customer,phone,service_id,service_name,price,date,"start","end",locale,requester_hash)
     values('QA-MANUAL','Synthetic QA','0000000','legacy','{}',10,$1,600,660,'en','legacy') returning id`,[date])).id;
   const tables=["appointments","stripe_test_booking_holds","stripe_test_orders","stripe_test_attempts"];
-  const before=await Promise.all(tables.map(count));
+  const before=[];for(const table of tables)before.push(await count(table));
   await err(hold(a,request(615)),null,"23P01");
-  assert.deepEqual(await Promise.all(tables.map(count)),before);
+  const after=[];for(const table of tables)after.push(await count(table));
+  assert.deepEqual(after,before);
   await a.query("update public.appointments set status='confirmed' where id=$1",[manual]);
   check("BOOKING_LEGACY_OVERLAP_AND_MANUAL_WORKFLOW");
 

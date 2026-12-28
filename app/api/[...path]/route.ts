@@ -1,5 +1,6 @@
 import { edgeFetch, sessionToken } from "@/lib/server";
 import { sameOrigin } from "@/lib/http";
+import { stripePreviewEnabled } from "@/lib/stripe-preview";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -9,7 +10,9 @@ async function forward(request: Request, context: Context) {
   if (request.method !== "GET" && !sameOrigin(request)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
   const { path } = await context.params;
   const route = path.join("/");
-  const allowed = route === "content" || route === "availability" || route === "appointments" || route === "gifts" ||
+  const sandboxRoute = /^sandbox\/booking\/(availability|start|status)$/.test(route);
+  if (sandboxRoute && !stripePreviewEnabled(request.headers.get("host"))) return Response.json({error:"NOT_FOUND"},{status:404});
+  const allowed = sandboxRoute || route === "content" || route === "availability" || route === "appointments" || route === "gifts" ||
     /^media\/uploads\/[a-f0-9-]+\.(jpg|png|webp)$/.test(route) ||
     /^admin\/(dashboard|content|appointments|gifts|upload)$/.test(route);
   if (!allowed) return Response.json({ error: "NOT_FOUND" }, { status: 404 });
@@ -17,7 +20,7 @@ async function forward(request: Request, context: Context) {
     const headers = new Headers();
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("Content-Type", contentType);
-    const adminRoute = route.startsWith("admin/");
+    const adminRoute = route.startsWith("admin/") || sandboxRoute;
     const token = adminRoute ? await sessionToken() : undefined;
     if (adminRoute && !token) return Response.json({ error: "UNAUTHORIZED" }, { status: 403 });
     let bytes: ArrayBuffer | undefined;

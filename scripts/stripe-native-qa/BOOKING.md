@@ -120,3 +120,11 @@ place in this QA.
 - Explicit operator approval, test environment verification, then
   separate production-deployment and live-payments authorization.
 
+
+## Private preview implementation
+
+The subsequent [preview adapter milestone](PREVIEW.md) adds the immutable
+expiry parameter, verified Stripe readbacks, signed expiration handling,
+authenticated preview routes and bilingual form/result views. They remain
+disabled by default. Repeat the native suite for the updated 35-check
+baseline; the 26-check result above is the earlier SQL-only milestone.

@@ -1,6 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { availableService, contentSchema, localDate, minutes, clock } from "../../../lib/content.ts";
+import { createBookingService, sandboxBookingConfig, type BookingLedger, type BookingSnapshot } from "./stripe-booking.ts";
+import type { LedgerOutcome } from "./stripe-webhook.ts";
 
 // Privileged credentials remain inside the Supabase runtime. They are never
 // sent to Next.js, browsers, logs or source control.
@@ -91,17 +93,61 @@ async function limited(hash: string, table: "appointments" | "gift_orders") {
   if (error) throw error;
   return (count ?? 0) >= 6;
 }
-function futureSlot(d: string, start: number) {
+function futureSlot(d: string, start: number, leadMinutes = 30) {
   if (d < localDate() || d > localDate(new Date(Date.now() + 90 * 86400000))) return false;
   if (d !== localDate()) return true;
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York", hourCycle: "h23", hour: "2-digit", minute: "2-digit",
   }).formatToParts(new Date());
   return start >= Number(parts.find(p => p.type === "hour")?.value ?? 0) * 60 +
-    Number(parts.find(p => p.type === "minute")?.value ?? 0) + 30;
+    Number(parts.find(p => p.type === "minute")?.value ?? 0) + leadMinutes;
 }
 function shortRef(prefix: string) {
   return prefix + "-" + crypto.randomUUID().replaceAll("-", "").slice(0, 10).toUpperCase();
+}
+
+// The preview uses a separate, explicitly approved Sandbox database and
+// only admins can start/read bookings. The direct webhook authenticates by
+// signature and Stripe account readback instead of an admin JWT.
+function sandboxBooking() {
+  const config = sandboxBookingConfig(key => Deno.env.get(key));
+  if (!config) throw new HttpError("NOT_FOUND", 404);
+  async function rpc(name: string, args: Record<string, unknown>) {
+    const {data,error}=await db.rpc(name,args);
+    if (error) {
+      const messages: Record<string,[string,number]> = {
+        TEST_BOOKING_CATALOG_CHANGED:["CATALOG_CHANGED",409],
+        TEST_BOOKING_REQUEST_CONFLICT:["BOOKING_REQUEST_CONFLICT",409],
+        TEST_BOOKING_SLOT_UNAVAILABLE:["SLOT_UNAVAILABLE",409],
+        TEST_BOOKING_SERVICE_UNAVAILABLE:["SERVICE_UNAVAILABLE",409],
+        TEST_BOOKING_RATE_LIMIT:["RATE_LIMIT",429],
+        INVALID_TEST_BOOKING:["INVALID_REQUEST",400],
+      };
+      if (error.code==="23P01") throw new HttpError("SLOT_UNAVAILABLE",409);
+      const safe=messages[error.message];
+      if (safe) throw new HttpError(...safe);
+      throw new HttpError("BOOKING_UNAVAILABLE",503);
+    }
+    return data;
+  }
+  const ledger: BookingLedger = {
+    async hold(r) {
+      await rpc("sg_test_create_booking_hold",{
+        p_request_id:r.requestId,p_service_id:r.serviceId,p_date:r.date,p_start:r.start,
+        p_customer:r.customer,p_phone:r.phone,p_email:r.email,p_locale:r.locale,
+        p_requester_hash:r.requesterHash,p_content_revision:r.revision,
+      });
+    },
+    async read(requestId) { return await rpc("sg_test_read_booking_hold",{p_request_id:requestId}) as BookingSnapshot | null; },
+    async readOrder(orderId,attemptId) { return await rpc("sg_test_read_booking_order",{p_order_id:orderId,p_attempt_id:attemptId}) as BookingSnapshot | null; },
+    async bind(orderId,attemptId,sessionId,expiresAt) {
+      await rpc("sg_test_bind_booking_checkout",{p_order_id:orderId,p_attempt_id:attemptId,p_session_id:sessionId,
+        p_expires_at:new Date(expiresAt*1000).toISOString()});
+    },
+    async paid(input) {return await rpc("sg_test_apply_checkout_paid",input) as LedgerOutcome;},
+    async expired(input) {return await rpc("sg_test_release_expired_booking",input) as LedgerOutcome;},
+  };
+  return createBookingService(ledger,config);
 }
 
 export async function handleRequest(request: Request): Promise<Response> {
@@ -137,23 +183,25 @@ export async function handleRequest(request: Request): Promise<Response> {
         const { content } = await readContent();
         return json({ card: { ...data, package_name: JSON.stringify(data.package_name) }, whatsapp: content.settings.whatsapp });
       }
-      if (route === "availability") {
+      if (route === "availability" || route === "sandbox/booking/availability") {
+        const preview = route.startsWith("sandbox/");
+        if (preview) {sandboxBooking(); await admin(request);}
         const d = date.safeParse(url.searchParams.get("date"));
         if (!d.success) throw new HttpError("INVALID_DATE");
-        const { content } = await readContent();
+        const { content, revision } = await readContent();
         const service = content.services.find(s => s.id === url.searchParams.get("serviceId") && availableService(s));
-        if (!service) throw new HttpError("SERVICE_UNAVAILABLE");
+        if (!service || (preview && (service.sessions !== 1 || service.price < 0.5 || !Number.isSafeInteger(Math.round(service.price*100)) || Math.abs(service.price*100-Math.round(service.price*100))>0.000001))) throw new HttpError("SERVICE_UNAVAILABLE");
         const settings = content.settings;
         if (!settings.days.includes(new Date(d.data + "T12:00:00Z").getUTCDay()) || settings.blockedDates.includes(d.data)) {
-          return json({ slots: [], timezone: settings.timezone });
+          return json({ slots: [], timezone: settings.timezone, ...(preview ? {revision} : {}) });
         }
         const { data: busy, error } = await db.from("appointments").select("start,end").eq("date", d.data).neq("status", "cancelled");
         if (error) throw error;
         const slots: string[] = [];
         for (let start = minutes(settings.open); start + service.duration <= minutes(settings.close); start += 15) {
-          if (futureSlot(d.data, start) && !busy.some(b => b.start < start + service.duration && b.end > start)) slots.push(clock(start));
+          if (futureSlot(d.data, start, preview ? 35 : 30) && !busy.some(b => b.start < start + service.duration && b.end > start)) slots.push(clock(start));
         }
-        return json({ slots, timezone: settings.timezone });
+        return json({ slots, timezone: settings.timezone, ...(preview ? {revision} : {}) });
       }
       if (route.startsWith("admin/")) {
         const user = await admin(request);
@@ -173,6 +221,24 @@ export async function handleRequest(request: Request): Promise<Response> {
       }
     }
     if (request.method === "POST") {
+      if (route === "sandbox/booking/webhook") return await sandboxBooking().webhook(request);
+      if (route === "sandbox/booking/start" || route === "sandbox/booking/status") {
+        const service = sandboxBooking();
+        await admin(request);
+        const requestId = z.string().uuid().regex(/^[0-9a-f-]+$/);
+        if (route.endsWith("/status")) {
+          const parsed = z.object({requestId}).strict().safeParse(await body(request));
+          if (!parsed.success) throw new HttpError("INVALID_REQUEST");
+          const result = await service.getStatus(parsed.data.requestId);
+          if (!result) throw new HttpError("NOT_FOUND",404);
+          return json(result);
+        }
+        const parsed = bookingSchema.extend({requestId,revision:z.number().int().positive()}).strict().safeParse(await body(request));
+        if (!parsed.success) throw new HttpError("INVALID_REQUEST");
+        const d=parsed.data;
+        return json(await service.start({requestId:d.requestId,serviceId:d.serviceId,date:d.date,start:minutes(d.time),
+          customer:d.customer,phone:d.phone,email:d.email,locale:d.locale,requesterHash:await requesterHash(d.phone),revision:d.revision}));
+      }
       if (route === "appointments") {
         const parsed = bookingSchema.safeParse(await body(request));
         if (!parsed.success) throw new HttpError("INVALID_REQUEST");

@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import EmbeddedPostgres from "embedded-postgres";
 import { runBookingContract } from "./booking-contract.mjs";
+import { runBookingAdapterContract } from "./booking-adapter-contract.mjs";
 
 const root = await mkdtemp(join(tmpdir(), "sirley-stripe-native-qa-"));
 const dataDir = join(root, "pgdata");
@@ -224,6 +225,7 @@ try {
     check("REVIEW_RACE_BLOCKS_NEW_CLAIM");
   }
   await runBookingContract({o,a,b,race,check});
+  await runBookingAdapterContract({o,a,check});
   complete = true;
 } catch (err) {
   console.error("NATIVE_CONCURRENCY_ERROR",err?.message ?? "Cluster failed to start");
