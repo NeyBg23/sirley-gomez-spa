@@ -48,13 +48,11 @@ No raw payload, signing secret, customer details or Checkout URL is stored.
 Scope: this does not process delayed methods, refunds or expiration events,
 issue gift cards, confirm bookings, register a Stripe destination, or
 deploy a Supabase function. PGlite's single connection cannot prove
-multi-session concurrent behavior. Before deployment validate the actual
-Stripe CLI locally (snapshot events with the pinned API version, dedicated
-Sandbox signing secret), using a synthetic order/attempt bound to its
-Checkout session; verify real event delivery, retry and signature behavior.
-Also validate concurrent PostgreSQL connections, an explicit review
-resolution workflow, and reconciliation against Stripe before enabling
-business fulfillment. Never use these drafts in production.
+multi-session concurrent behavior. The manual replay below verifies actual Stripe CLI delivery and duplicate
+handling with the pinned snapshot API version and a dedicated Sandbox
+signing secret. Before deployment, separately validate genuine failure/retry
+recovery, concurrent PostgreSQL connections, an explicit review resolution
+workflow, and reconciliation against Stripe before enabling business fulfillment. Never use these drafts in production.
 
 Manual Checkout baseline (2026-12-27): the user ran the Sandbox smoke
 runner and then confirmed the same synthetic Session directly via Stripe
@@ -117,3 +115,30 @@ HTTP deliveries with synthetic signatures, and the real isolated SQL
 contract. They do not prove actual Stripe CLI delivery; that is the
 purpose of this manual step. Concurrent PostgreSQL sessions and business
 fulfillment remain separate deployment gates.
+
+## Manual replay result (2026-12-28)
+
+**PASS** — Operator-reported Windows PowerShell output for commit `28b0f1f`.
+The CLI was connected to the intended Sandbox and used API version
+`2026-11-18.endive`. The runner read back the same existing, paid synthetic
+USD 1.00 card Checkout from the earlier smoke test. No new Checkout or
+charge was created. The listener was bound to `127.0.0.1:4242` and the
+PostgreSQL ledger was initialized in memory with a pending attempt.
+
+| Verification | Result |
+| --- | --- |
+| `ACCOUNT_MATCH`, `SANDBOX_MODE`, `PAID_SYNTHETIC_SESSION` | PASS |
+| `EXISTING_EVENT_FOUND`, `ISOLATED_LEDGER_PENDING` | PASS |
+| First signed Stripe CLI delivery: `WEBHOOK_APPLIED` | PASS |
+| First delivery: `LEDGER_STATUS`, `LEDGER_EVENT_COUNT`, `WEBHOOK_HTTP_STATUS` | paid, 1, 200 |
+| Resend of the same event: `WEBHOOK_DUPLICATE` | PASS |
+| Duplicate delivery: `LEDGER_STATUS`, `LEDGER_EVENT_COUNT`, `WEBHOOK_HTTP_STATUS` | paid, 1, 200 |
+| `WEBHOOK_REPLAY_QA` for both deliveries | PASS |
+
+Evidence: the operator pasted the runner's status lines for both deliveries.
+No keys, customer data, event payloads, or Checkout URLs are recorded here.
+This closes the local signed-delivery and same-event idempotency milestone.
+It is not a deployed Supabase integration or proof of multi-connection
+concurrency, failed-delivery retry recovery, refunds, or fulfillment.
+Stop the local listeners after testing; no production DB, settings, routes,
+webhook destinations, or live payments were modified by this QA.
