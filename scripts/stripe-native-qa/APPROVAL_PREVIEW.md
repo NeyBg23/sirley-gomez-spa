@@ -79,8 +79,47 @@ generic validation error; its exact invalid field was not established.
 The approval lab pre-fills the strict synthetic customer/contact/date
 fields and fixes font import removal so users can see selected controls.
 
-Remaining: real Stripe Sandbox approval round trip on Windows; production
-grade authenticated approval SQL and admin/customer endpoints, expiring
-customer payment capabilities and notifications, package/gift-card flows,
-tax/invoice decisions, refund policy and authorized separate deployment.
-No production activation until explicitly authorized.
+## Operator-reported real Stripe Sandbox result (2026-12-28)
+
+On Windows PowerShell, the operator successfully ran commit 81ffd13
+against the authorized Sirley Gómez Spa Sandbox. The customer form
+showed pending approval with no payment option; the operator approved
+the 09:00 appointment, and the customer opened the real Stripe-hosted
+Checkout. The customer return page showed paid/confirmed with USD 1,
+and the local terminal reported:
+
+```text
+SANDBOX_ACCOUNT_AND_MODE=PASS
+ISOLATED_POSTGRES=PASS
+APPROVAL_GATE=ON
+APPROVAL_REQUEST_RECEIVED=PASS
+OPERATOR_APPROVAL=PASS
+APPROVED_CHECKOUT_READBACK=PASS
+WEBHOOK_HTTP_STATUS=200
+WEBHOOK_OUTCOME=applied
+BOOKING_CONFIRMED_COUNT=1
+BOOKING_EXPIRED_COUNT=0
+BOOKING_PAID_RECEIPTS=1
+```
+
+This is operator-provided UI/terminal evidence of the real Sandbox
+paid path, not an independently rerun external Stripe call. No real
+payment or production database was involved. No secrets, capabilities,
+session links, or operator tokens are recorded.
+
+The customer closed the original tab after submission. The lab
+per-tab sessionStorage lost its reference, so the authorized local
+operator restored the same request capability via the local operator
+list and resumed the existing reservation; no second reservation was
+made. This confirms the need for durable, expiring, customer-scoped
+payment links before deployment. Stop the local lab to invalidate its
+ephemeral operator token. Real Sandbox expiry/replay for the manual
+approval path were not demonstrated by this particular paid run; the
+offline browser suite covered both and the earlier independent Sandbox
+webhook replay verified duplicate handling.
+
+Remaining: production-grade authenticated approval SQL and
+admin/customer endpoints, expiring customer payment capabilities and
+notifications, package/gift-card flows, tax/invoice decisions, refund
+policy and authorized separate deployment. No production activation
+until explicitly authorized.
