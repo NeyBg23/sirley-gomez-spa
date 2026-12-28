@@ -142,3 +142,13 @@ It is not a deployed Supabase integration or proof of multi-connection
 concurrency, failed-delivery retry recovery, refunds, or fulfillment.
 Stop the local listeners after testing; no production DB, settings, routes,
 webhook destinations, or live payments were modified by this QA.
+
+## Native PostgreSQL concurrency milestone (2026-12-28)
+
+The separate [native PostgreSQL QA runner](../stripe-native-qa/README.md)
+passed eight deterministic concurrent-transaction scenarios using three
+independent PostgreSQL 17 backends in a disposable local cluster, including
+claims, duplicate events, reused PaymentIntents, binding/review races and
+rollback/retry. This is an additional gate beyond PGlite. The isolated
+native tests do not prove deployed Supabase behavior or genuine Stripe
+HTTP retry recovery; those and business fulfillment remain pending.
