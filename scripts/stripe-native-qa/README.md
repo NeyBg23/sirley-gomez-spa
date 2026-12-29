@@ -28,9 +28,8 @@ The runner creates a new randomly named directory beneath the OS temp
 directory, initializes an empty cluster with an ephemeral random password
 and SCRAM authentication, binds a dynamically selected port on IPv4
 loopback only, and checks the server's data directory, port, version, role
-and three distinct backend PIDs before applying any SQL. It uses only the
-two existing draft SQL files with synthetic fixtures and simulated
-Supabase roles. It does not read an application database configuration
+and three distinct backend PIDs before applying any SQL. It uses the ledger, webhook, booking and manual approval draft SQL files
+with synthetic fixtures and simulated Supabase roles. It does not read an application database configuration
 or a Stripe API key. It runs transactions at READ COMMITTED and uses an
 observer connection to verify that the second backend is actually blocked
 by the first before allowing it to commit or roll back.
@@ -55,10 +54,11 @@ fails, the temporary database is retained for diagnosis rather than
 deleting active database files. Hard process termination can interrupt
 cleanup; never point this runner at another cluster.
 The automatic booking extension now runs within the same native cluster.
-Expect `NATIVE_CONCURRENCY_CHECKS=35` (the original 12 plus 14 booking
-contract checks and 9 private preview adapter/access checks) and
+Expect `NATIVE_CONCURRENCY_CHECKS=45` (the original 35 plus 10 manual
+approval and capability checks) and
 `NATIVE_CONCURRENCY_QA=PASS`. See [booking design](BOOKING.md) and
-[preview adapter/test evidence](PREVIEW.md).
+[preview adapter/test evidence](PREVIEW.md), and the current
+[admin and customer link milestone](ADMIN_LINK_PREVIEW.md).
 
 ## Recorded baseline (2026-12-28)
 

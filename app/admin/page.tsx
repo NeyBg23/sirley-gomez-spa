@@ -1,4 +1,6 @@
 import Link from "next/link";
+import { headers } from "next/headers";
+import { stripeManualPreviewEnabled } from "@/lib/stripe-preview";
 import { edgeFetch, sessionToken } from "@/lib/server";
 import AdminPanel from "./panel";
 import AdminLogin from "./login";
@@ -10,7 +12,7 @@ export default async function AdminPage() {
   const token=await sessionToken();
   if(token){
     const response=await edgeFetch("admin/dashboard",{},token);
-    if(response.ok)return <AdminPanel initialData={await response.json()} />;
+    if(response.ok)return <AdminPanel initialData={await response.json()} stripeManualPreview={stripeManualPreviewEnabled((await headers()).get("host"))} />;
     if(response.status!==403)throw new Error("ADMIN_UNAVAILABLE");
   }
   return <main className="admin-login"><Brand /><div className="admin-login-card">

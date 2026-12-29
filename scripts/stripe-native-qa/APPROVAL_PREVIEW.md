@@ -1,5 +1,7 @@
 # Manual approval lab — current booking requirement (2026-12-28)
 
+**Next milestone:** [ADMIN_LINK_PREVIEW.md](ADMIN_LINK_PREVIEW.md) implements the authenticated admin preview and reopenable, expiring customer link; the evidence below remains the original paid-path milestone.
+
 The current requirement is **manual availability approval before payment**.
 The earlier automatic-booking draft and deployed preview routes remain
 unchanged and are NOT the desired production workflow. This opt-in lab

@@ -225,7 +225,7 @@ try {
     check("REVIEW_RACE_BLOCKS_NEW_CLAIM");
   }
   await runBookingContract({o,a,b,race,check});
-  await runBookingAdapterContract({o,a,check});
+  await runBookingAdapterContract({o,a,b,race,check});
   complete = true;
 } catch (err) {
   console.error("NATIVE_CONCURRENCY_ERROR",err?.message ?? "Cluster failed to start");

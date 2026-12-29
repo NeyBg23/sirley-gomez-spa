@@ -12,3 +12,13 @@ export function previewAllowed(host:string|null,env:PreviewEnv):boolean {
       origin.host.toLowerCase()===host.toLowerCase();
   } catch {return false;}
 }
+
+// Separate opt-in. Existing Sandbox gates still apply on both layers.
+export function manualPreviewAllowed(host:string|null,env:PreviewEnv):boolean {
+  return env("STRIPE_SANDBOX_MANUAL_ENABLED")==="true" && previewAllowed(host,env);
+}
+export function manualPreviewRoute(route:string):"admin"|"capability"|null {
+  if(/^sandbox\/manual\/(request|list|approve|reject|link)$/.test(route))return "admin";
+  if(/^sandbox\/manual\/access\/(status|pay)$/.test(route))return "capability";
+  return null;
+}

@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { createHmac,randomBytes,randomUUID } from "node:crypto";
 import { createBookingService,sandboxBookingConfig } from "../../supabase/functions/spa-api/stripe-booking.ts";
 import { previewAllowed } from "../../lib/stripe-preview-config.ts";
+import { runManualApprovalContract } from "./manual-approval-contract.mjs";
 import { checkoutPreviewUrl } from "../../lib/stripe-preview-client.ts";
 
-export async function runBookingAdapterContract({o,a,check}) {
+export async function runBookingAdapterContract({o,a,b,race,check}) {
   const one=async(c,sql,args=[])=>(await c.query(sql,args)).rows[0];
   const env={
     STRIPE_SANDBOX_BOOKING_ENABLED:"true",STRIPE_SANDBOX_SECRET_KEY:"sk_test_syntheticQA",
@@ -158,4 +159,5 @@ export async function runBookingAdapterContract({o,a,check}) {
   const recovered=await service.start(r3);assert.ok(recovered.checkoutUrl);
   assert.equal(sessions.size,4); // no extra session on retry
   check("BOOKING_ADAPTER_REJECTS_MISMATCHED_RETURN_URL_BEFORE_BIND");
+  await runManualApprovalContract({o,a,b,race,check,service,sessions,makeEvent,deliver,posts:()=>postCount,loseResponse:()=>{lostResponse=true;}});
 }

@@ -1,5 +1,7 @@
 # Automatic booking private Sandbox preview — NOT deployed
 
+Historical automatic flow only. See [ADMIN_LINK_PREVIEW.md](ADMIN_LINK_PREVIEW.md) for the current manual approval + capability path; both remain gated off by default.
+
 The existing public booking form and admin workflow remain in their
 original manual mode. A separate **administrator-only** view at
 `/sandbox/booking` reuses the bilingual BookingForm, restricts services

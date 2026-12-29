@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { headers } from "next/headers";
-import { notFound } from "next/navigation";
+import { notFound,redirect } from "next/navigation";
 import { authorizedAdmin, readContent } from "@/lib/server";
-import { stripePreviewEnabled } from "@/lib/stripe-preview";
+import { stripePreviewEnabled,stripeManualPreviewEnabled } from "@/lib/stripe-preview";
 import { BookingForm, Brand } from "../../spa-site";
 
 export const dynamic="force-dynamic";
@@ -10,6 +10,7 @@ export const metadata={robots:{index:false,follow:false},title:"Stripe Sandbox Â
 export default async function BookingPreview({searchParams}:{searchParams:Promise<{lang?:string}>}) {
   if(!stripePreviewEnabled((await headers()).get("host")))notFound();
   if(!await authorizedAdmin())notFound();
+  if(stripeManualPreviewEnabled((await headers()).get("host")))redirect("/admin/payments");
   const {content,revision}=await readContent();
   const lang=(await searchParams).lang==="en"?"en":"es";
   return <main className="wrap section-space">

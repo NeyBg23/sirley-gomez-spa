@@ -3,6 +3,7 @@ import { z } from "zod";
 import { availableService, contentSchema, localDate, minutes, clock } from "../../../lib/content.ts";
 import { createBookingService, sandboxBookingConfig, type BookingLedger, type BookingSnapshot } from "./stripe-booking.ts";
 import type { LedgerOutcome } from "./stripe-webhook.ts";
+import { createApprovalService } from "./stripe-approval.ts";
 
 // Privileged credentials remain inside the Supabase runtime. They are never
 // sent to Next.js, browsers, logs or source control.
@@ -109,10 +110,7 @@ function shortRef(prefix: string) {
 // The preview uses a separate, explicitly approved Sandbox database and
 // only admins can start/read bookings. The direct webhook authenticates by
 // signature and Stripe account readback instead of an admin JWT.
-function sandboxBooking() {
-  const config = sandboxBookingConfig(key => Deno.env.get(key));
-  if (!config) throw new HttpError("NOT_FOUND", 404);
-  async function rpc(name: string, args: Record<string, unknown>) {
+async function sandboxRpc(name: string, args: Record<string, unknown>) {
     const {data,error}=await db.rpc(name,args);
     if (error) {
       const messages: Record<string,[string,number]> = {
@@ -121,6 +119,9 @@ function sandboxBooking() {
         TEST_BOOKING_SLOT_UNAVAILABLE:["SLOT_UNAVAILABLE",409],
         TEST_BOOKING_SERVICE_UNAVAILABLE:["SERVICE_UNAVAILABLE",409],
         TEST_BOOKING_RATE_LIMIT:["RATE_LIMIT",429],
+        TEST_APPROVAL_UNAUTHORIZED:["UNAUTHORIZED",403],
+        TEST_APPROVAL_NOT_PENDING:["APPROVAL_NOT_PENDING",409],
+        TEST_APPROVAL_LINK_UNAVAILABLE:["LINK_UNAVAILABLE",409],
         INVALID_TEST_BOOKING:["INVALID_REQUEST",400],
       };
       if (error.code==="23P01") throw new HttpError("SLOT_UNAVAILABLE",409);
@@ -130,22 +131,26 @@ function sandboxBooking() {
     }
     return data;
   }
+
+function sandboxBooking() {
+  const config = sandboxBookingConfig(key => Deno.env.get(key));
+  if (!config) throw new HttpError("NOT_FOUND", 404);
   const ledger: BookingLedger = {
     async hold(r) {
-      await rpc("sg_test_create_booking_hold",{
+      await sandboxRpc("sg_test_create_booking_hold",{
         p_request_id:r.requestId,p_service_id:r.serviceId,p_date:r.date,p_start:r.start,
         p_customer:r.customer,p_phone:r.phone,p_email:r.email,p_locale:r.locale,
         p_requester_hash:r.requesterHash,p_content_revision:r.revision,
       });
     },
-    async read(requestId) { return await rpc("sg_test_read_booking_hold",{p_request_id:requestId}) as BookingSnapshot | null; },
-    async readOrder(orderId,attemptId) { return await rpc("sg_test_read_booking_order",{p_order_id:orderId,p_attempt_id:attemptId}) as BookingSnapshot | null; },
+    async read(requestId) { return await sandboxRpc("sg_test_read_booking_hold",{p_request_id:requestId}) as BookingSnapshot | null; },
+    async readOrder(orderId,attemptId) { return await sandboxRpc("sg_test_read_booking_order",{p_order_id:orderId,p_attempt_id:attemptId}) as BookingSnapshot | null; },
     async bind(orderId,attemptId,sessionId,expiresAt) {
-      await rpc("sg_test_bind_booking_checkout",{p_order_id:orderId,p_attempt_id:attemptId,p_session_id:sessionId,
+      await sandboxRpc("sg_test_bind_booking_checkout",{p_order_id:orderId,p_attempt_id:attemptId,p_session_id:sessionId,
         p_expires_at:new Date(expiresAt*1000).toISOString()});
     },
-    async paid(input) {return await rpc("sg_test_apply_checkout_paid",input) as LedgerOutcome;},
-    async expired(input) {return await rpc("sg_test_release_expired_booking",input) as LedgerOutcome;},
+    async paid(input) {return await sandboxRpc("sg_test_apply_checkout_paid",input) as LedgerOutcome;},
+    async expired(input) {return await sandboxRpc("sg_test_release_expired_booking",input) as LedgerOutcome;},
   };
   return createBookingService(ledger,config);
 }
@@ -213,8 +218,15 @@ export async function handleRequest(request: Request): Promise<Response> {
           ]);
           if (appointments.error) throw appointments.error;
           if (gifts.error) throw gifts.error;
+          // Only the opt-in isolated payment preview annotates the agenda.
+          let paymentStates:Record<string,string>={};
+          if(Deno.env.get("STRIPE_SANDBOX_MANUAL_ENABLED")==="true"){
+            sandboxBooking();
+            paymentStates=await sandboxRpc("sg_test_admin_booking_states",{p_actor:user.id,p_ids:appointments.data.map(a=>a.id)}) as Record<string,string>;
+          }
           return json({ ...content, user,
-            appointments: appointments.data.map(a => ({ ...a, service_name: JSON.stringify(a.service_name) })),
+            appointments: appointments.data.map(a => ({ ...a, service_name: JSON.stringify(a.service_name),
+              ...(paymentStates[a.id]?{stripe_payment_state:paymentStates[a.id]}:{}) })),
             giftOrders: gifts.data.map(g => ({ ...g, package_name: JSON.stringify(g.package_name) })),
           });
         }
@@ -222,7 +234,42 @@ export async function handleRequest(request: Request): Promise<Response> {
     }
     if (request.method === "POST") {
       if (route === "sandbox/booking/webhook") return await sandboxBooking().webhook(request);
+      if (route.startsWith("sandbox/manual/")) {
+        if (Deno.env.get("STRIPE_SANDBOX_MANUAL_ENABLED")!=="true") throw new HttpError("NOT_FOUND",404);
+        const service=createApprovalService(sandboxRpc,sandboxBooking());
+        const action=route.slice("sandbox/manual/".length);
+        if(action==="access/status"||action==="access/pay"){
+          const parsed=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(await body(request));
+          if(!parsed.success)throw new HttpError("NOT_FOUND",404);
+          const result=await service.access(parsed.data.token,action==="access/pay");
+          if(!result)throw new HttpError("NOT_FOUND",404);
+          return json(result);
+        }
+        const user=await admin(request);
+        const requestId=z.string().uuid().regex(/^[0-9a-f-]+$/);
+        if(action==="list")return json({requests:await service.list(user.id)});
+        if(action==="request"){
+          const parsed=bookingSchema.extend({requestId,revision:z.number().int().positive()}).strict().safeParse(await body(request));
+          if(!parsed.success)throw new HttpError("INVALID_REQUEST");
+          const d=parsed.data,{content,revision}=await readContent();
+          if(d.customer!=="Cliente prueba"||d.phone!=="0000000000"||d.email!=="qa@example.com")throw new HttpError("INVALID_REQUEST");
+          const treatment=content.services.find(x=>x.id===d.serviceId&&availableService(x)&&x.sessions===1&&x.price>=0.5);
+          if(!treatment)throw new HttpError("SERVICE_UNAVAILABLE",409);
+          if(revision!==d.revision)throw new HttpError("CATALOG_CHANGED",409);
+          // Only admins simulate intake in this preview; normal public requests unchanged.
+          return json(await service.submit(user.id,{requestId:d.requestId,serviceId:d.serviceId,date:d.date,start:minutes(d.time),
+            customer:d.customer,phone:d.phone,email:d.email,locale:d.locale,requesterHash:await requesterHash(d.phone),revision:d.revision}),201);
+        }
+        const parsed=z.object({requestId}).strict().safeParse(await body(request));
+        if(!parsed.success)throw new HttpError("INVALID_REQUEST");
+        const id=parsed.data.requestId;
+        if(action==="approve")return json(await service.approve(user.id,id));
+        if(action==="reject")return json({state:await service.reject(user.id,id)});
+        if(action==="link")return json(await service.issue(user.id,id));
+        throw new HttpError("NOT_FOUND",404);
+      }
       if (route === "sandbox/booking/start" || route === "sandbox/booking/status") {
+        if(Deno.env.get("STRIPE_SANDBOX_MANUAL_ENABLED")==="true")throw new HttpError("NOT_FOUND",404);
         const service = sandboxBooking();
         await admin(request);
         const requestId = z.string().uuid().regex(/^[0-9a-f-]+$/);
@@ -312,6 +359,7 @@ export async function handleRequest(request: Request): Promise<Response> {
         if (!parsed.success) throw new HttpError("INVALID_REQUEST");
         const { data, error } = await db.from("appointments").update({ status: parsed.data.status }).eq("id", parsed.data.id).select("id").maybeSingle();
         if (error?.code === "23P01") throw new HttpError("SLOT_UNAVAILABLE", 409);
+        if (error?.message === "TEST_BOOKING_PAYMENT_GUARD") throw new HttpError("PAYMENT_CONFIRMATION_REQUIRED",409);
         if (error) throw error;
         if (!data) throw new HttpError("NOT_FOUND", 404);
         return json({ success: true });
