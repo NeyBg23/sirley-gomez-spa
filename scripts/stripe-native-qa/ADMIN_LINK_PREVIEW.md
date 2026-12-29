@@ -195,11 +195,39 @@ It uses one synthetic $1 USD appointment, no actual spa catalog or contacts.
   The first browser invocation needed restoration of the already pinned
   isolated Chromium binary; after restoration, verification passed.
 
+## Operator-observed Windows Stripe Sandbox evidence (2026-12-28)
+
+Tested application commit: `7008ed36090a945d5ae310a217c508ae0391f57f`.
+Evidence supplied by the operator in the project conversation, not a new
+independent execution by the reviewer.
+
+- Windows PowerShell: `SANDBOX_ACCOUNT_AND_MODE=PASS`,
+  `ISOLATED_POSTGRES=PASS`, `ADMIN_LINK_GATE=ON`.
+- Local admin screenshot: synthetic session for 2026-12-30 at 09:00
+  Sterling, VA, initially pending approval. UI reported that no payment
+  existed yet.
+- Following approval and link issuance, the operator reached hosted Stripe
+  Checkout, visibly in test mode, for the synthetic USD 1.00 session.
+- Customer screenshot on return: "Pago confirmado. Tu cita está reservada."
+  The page explicitly displayed "Stripe Sandbox - no es un cobro real".
+- Refreshed admin screenshot: the same date, slot and synthetic service
+  showed "Aprobada · Pagada · $1".
+
+**Result:** operator-observed happy-path checkout and administrator paid
+projection passed in the real Stripe Sandbox/local laboratory. Manual
+close-and-reopen in an independent browser profile and the final sanitized
+webhook HTTP/outcome and SQL counters are not evidenced in this report;
+the automated Chromium and PostgreSQL tests above separately cover those
+properties. This is not production acceptance or evidence of a hosted
+Supabase Auth/Next deployment. No raw customer links, token values,
+Stripe identifiers, secrets or screenshots are committed.
+
 ## Remaining before customer/production use
 
-Run the new local Windows real Stripe Sandbox acceptance walk-through;
-no real provider test has been run for this new link flow yet. Test an
-explicitly approved isolated Supabase/Next runtime, admin identity/session
+Complete the remaining evidence checks from the Windows Sandbox run below
+(raw sanitized webhook/counter output and manual link reopen in a fresh
+browser context, if not already exercised). Test an explicitly approved
+isolated Supabase/Next runtime, admin identity/session
 revocation, public customer intake with rate/abuse controls and migration
 of original requests; agree the final payment window, link delivery,
 reconciliation of stale holds, paid cancellation/refunds, tax/invoice
