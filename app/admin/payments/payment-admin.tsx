@@ -2,7 +2,7 @@
 import { useEffect,useRef,useState,type FormEvent } from "react";
 import { availableService,displayTime,money,type SiteContent } from "@/lib/content";
 
-type Row={requestId:string;state:string;customer:string;serviceId:string;date:string;start:number;locale:"es"|"en";
+type Row={requestId:string;state:string;source?:"customer"|"operator";customer:string;serviceId:string;date:string;start:number;locale:"es"|"en";
   paymentState:string|null;amountCents:number|null;checkoutExpiresAt:string|null;linkExpiresAt:string|null};
 const labels:Record<string,string>={requested:"Pendiente de aprobación",approving:"Preparando pago",approved:"Aprobada",rejected:"Rechazada",review:"Requiere revisión",paid:"Pagada",expired:"Expirada",pending:"Pendiente de pago",failed:"Pago pendiente",creating:"Preparando pago"};
 const messages:Record<string,string>={CATALOG_CHANGED:"El catálogo cambió. Recarga y vuelve a registrar la solicitud.",SLOT_UNAVAILABLE:"El horario ya no está disponible.",APPROVAL_NOT_PENDING:"La solicitud ya fue procesada. Actualiza la lista.",LINK_UNAVAILABLE:"No hay un enlace de pago vigente.",BOOKING_UNAVAILABLE:"No se pudo verificar el estado. Actualiza antes de repetir.",UNAUTHORIZED:"Inicia sesión con una cuenta autorizada."};
@@ -71,6 +71,7 @@ export default function PaymentAdmin({content,revision}:{content:SiteContent;rev
       {error&&<p className="form-error" role="alert">{error}</p>}{notice&&<p className="admin-notice" role="status">{notice}</p>}
       {!rows.length&&<p>No hay solicitudes de prueba.</p>}
       {rows.map(row=><article key={row.requestId} className="admin-record" style={{display:"block"}}>
+        {row.source==="customer"&&<p>Solicitud recibida del cliente</p>}
         <h3>{row.customer} · {services.find(s=>s.id===row.serviceId)?.title.es??row.serviceId}</h3>
         <p>{row.date} · {displayTime(row.start,"es")} · {labels[row.state]??row.state}{row.paymentState?" · "+(labels[row.paymentState]??row.paymentState):""}{row.amountCents!==null?" · "+money(row.amountCents/100,"es"):""}</p>
         <div className="record-actions">

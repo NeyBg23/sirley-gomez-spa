@@ -47,7 +47,7 @@ begin
   insert into public.stripe_test_approval_requests(request_id,payload,created_by)
     values(p_id,p_payload,p_actor) on conflict do nothing;
   select * into row from public.stripe_test_approval_requests where request_id=p_id;
-  if not found or row.created_by<>p_actor or row.payload<>p_payload then
+  if not found or row.created_by is distinct from p_actor or row.payload<>p_payload then
     raise exception 'TEST_BOOKING_REQUEST_CONFLICT' using errcode='22023';
   end if;
   return jsonb_build_object('requestId',row.request_id,'state',row.state);
@@ -58,7 +58,7 @@ language plpgsql security invoker set search_path='' as $$
 begin
   perform public.sg_test_approval_actor(p_actor);
   return coalesce((select jsonb_agg(x order by x.created_at desc) from (
-    select r.request_id as "requestId", r.state, r.payload->>'customer' as customer,
+    select r.request_id as "requestId", r.state, case when r.created_by is null then 'customer' else 'operator' end as source, r.payload->>'customer' as customer,
       r.payload->>'serviceId' as "serviceId", r.payload->>'date' as date,
       (r.payload->>'start')::int as start, r.payload->>'locale' as locale,
       r.created_at, r.decided_at, a.status as "paymentState", h.checkout_expires_at as "checkoutExpiresAt",

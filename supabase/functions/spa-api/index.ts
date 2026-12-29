@@ -3,6 +3,7 @@ import { z } from "zod";
 import { availableService, contentSchema, localDate, minutes, clock } from "../../../lib/content.ts";
 import { createBookingService, sandboxBookingConfig, type BookingLedger, type BookingSnapshot } from "./stripe-booking.ts";
 import type { LedgerOutcome } from "./stripe-webhook.ts";
+import { createIntakeService,parseIntake } from "./stripe-intake.ts";
 import { createApprovalService } from "./stripe-approval.ts";
 
 // Privileged credentials remain inside the Supabase runtime. They are never
@@ -63,10 +64,10 @@ function json(data: unknown, status = 200) {
     "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
   } });
 }
-async function body(request: Request) {
+async function body(request: Request,limit=400000) {
   if (!request.headers.get("content-type")?.includes("application/json")) throw new HttpError("INVALID_REQUEST");
   const raw = await request.text();
-  if (raw.length > 400000) throw new HttpError("INVALID_REQUEST", 413);
+  if (raw.length > limit) throw new HttpError("INVALID_REQUEST", 413);
   try { return JSON.parse(raw); } catch { throw new HttpError("INVALID_REQUEST"); }
 }
 async function readContent() {
@@ -155,6 +156,8 @@ function sandboxBooking() {
   return createBookingService(ledger,config);
 }
 
+function sandboxIntakeEnabled(){return Deno.env.get("STRIPE_SANDBOX_INTAKE_ENABLED")==="true"&&Deno.env.get("STRIPE_SANDBOX_MANUAL_ENABLED")==="true";}
+
 export async function handleRequest(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.split("/").filter(Boolean);
@@ -188,13 +191,16 @@ export async function handleRequest(request: Request): Promise<Response> {
         const { content } = await readContent();
         return json({ card: { ...data, package_name: JSON.stringify(data.package_name) }, whatsapp: content.settings.whatsapp });
       }
-      if (route === "availability" || route === "sandbox/booking/availability") {
+      if (route === "availability" || route === "sandbox/booking/availability" || route === "sandbox/intake/availability") {
         const preview = route.startsWith("sandbox/");
-        if (preview) {sandboxBooking(); await admin(request);}
+        const intake=route==="sandbox/intake/availability";
+        if (preview) {sandboxBooking(); if(intake){if(!sandboxIntakeEnabled())throw new HttpError("NOT_FOUND",404);}else await admin(request);}
         const d = date.safeParse(url.searchParams.get("date"));
         if (!d.success) throw new HttpError("INVALID_DATE");
         const { content, revision } = await readContent();
+        if(intake){const last=new Date(localDate()+"T12:00:00Z");last.setUTCDate(last.getUTCDate()+6);if(d.data>last.toISOString().slice(0,10))return json({slots:[],revision,timezone:content.settings.timezone});}
         const service = content.services.find(s => s.id === url.searchParams.get("serviceId") && availableService(s));
+        if(intake&&(service?.id!=="qa-single"||service.price!==1))throw new HttpError("SERVICE_UNAVAILABLE",409);
         if (!service || (preview && (service.sessions !== 1 || service.price < 0.5 || !Number.isSafeInteger(Math.round(service.price*100)) || Math.abs(service.price*100-Math.round(service.price*100))>0.000001))) throw new HttpError("SERVICE_UNAVAILABLE");
         const settings = content.settings;
         if (!settings.days.includes(new Date(d.data + "T12:00:00Z").getUTCDay()) || settings.blockedDates.includes(d.data)) {
@@ -234,9 +240,25 @@ export async function handleRequest(request: Request): Promise<Response> {
     }
     if (request.method === "POST") {
       if (route === "sandbox/booking/webhook") return await sandboxBooking().webhook(request);
+      if(route==="sandbox/intake/request"||route==="sandbox/intake/status"){
+        if(!sandboxIntakeEnabled())throw new HttpError("NOT_FOUND",404);
+        const service=createIntakeService(sandboxRpc,sandboxBooking());
+        // The only accepted contact record is synthesized by the trusted service.
+        if(Number(request.headers.get("content-length")??0)>4096)throw new HttpError("INVALID_REQUEST",413);
+        const d=await body(request,4096);
+        if(route.endsWith("/request")){
+          const parsed=parseIntake(d);if(!parsed)throw new HttpError("INVALID_REQUEST");
+          return json(await service.submit(parsed),201);
+        }
+        const parsed=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(d);
+        if(!parsed.success)throw new HttpError("NOT_FOUND",404);
+        const result=await service.status(parsed.data.token);
+        if(!result)throw new HttpError("NOT_FOUND",404);
+        return json(result);
+      }
       if (route.startsWith("sandbox/manual/")) {
         if (Deno.env.get("STRIPE_SANDBOX_MANUAL_ENABLED")!=="true") throw new HttpError("NOT_FOUND",404);
-        const service=createApprovalService(sandboxRpc,sandboxBooking());
+        const service=createApprovalService(sandboxRpc,sandboxBooking(),sandboxIntakeEnabled());
         const action=route.slice("sandbox/manual/".length);
         if(action==="access/status"||action==="access/pay"){
           const parsed=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(await body(request));

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac,randomBytes,randomUUID } from "node:crypto";
 import { createBookingService,sandboxBookingConfig } from "../../supabase/functions/spa-api/stripe-booking.ts";
 import { previewAllowed } from "../../lib/stripe-preview-config.ts";
+import { runIntakeContract } from "./intake-contract.mjs";
 import { runManualApprovalContract } from "./manual-approval-contract.mjs";
 import { checkoutPreviewUrl } from "../../lib/stripe-preview-client.ts";
 
@@ -65,7 +66,8 @@ export async function runBookingAdapterContract({o,a,b,race,check}) {
       const p=init.body;assert.ok(p instanceof URLSearchParams);
       const key=new Headers(init.headers).get("idempotency-key");
       assert.equal(key,"spa-checkout-"+p.get("metadata[attempt_id]"));
-      assert.equal(p.get("line_items[0][price_data][unit_amount]"),"12000");
+      const expected=p.get("line_items[0][price_data][product_data][name]")==="Synthetic intake QA"?100:12000;
+      assert.equal(p.get("line_items[0][price_data][unit_amount]"),String(expected));
       assert.equal(p.get("allowed_payment_method_types[0]"),"card");
       assert.equal(p.get("automatic_tax[enabled]"),"false");
       assert.equal(p.get("success_url"),"https://example.com/payment/result?lang=es");
@@ -74,7 +76,7 @@ export async function runBookingAdapterContract({o,a,b,race,check}) {
       const previous=byKey.get(key);
       if(previous){assert.equal(previous.body,p.toString());return Response.json(previous.original);}
       const id="cs_test_"+randomBytes(10).toString("hex");
-      const session={id,object:"checkout.session",mode:"payment",livemode:false,currency:"usd",amount_total:12000,
+      const session={id,object:"checkout.session",mode:"payment",livemode:false,currency:"usd",amount_total:expected,
         status:"open",payment_status:"unpaid",payment_intent:null,expires_at:deadline,client_reference_id:p.get("client_reference_id"),
         success_url:p.get("success_url"),cancel_url:p.get("cancel_url"),
         metadata:{order_kind:"appointment",order_id:p.get("metadata[order_id]"),attempt_id:p.get("metadata[attempt_id]")},
@@ -160,4 +162,5 @@ export async function runBookingAdapterContract({o,a,b,race,check}) {
   assert.equal(sessions.size,4); // no extra session on retry
   check("BOOKING_ADAPTER_REJECTS_MISMATCHED_RETURN_URL_BEFORE_BIND");
   await runManualApprovalContract({o,a,b,race,check,service,sessions,makeEvent,deliver,posts:()=>postCount,loseResponse:()=>{lostResponse=true;}});
+  await runIntakeContract({o,a,b,race,check,service,sessions,makeEvent,deliver,posts:()=>postCount});
 }

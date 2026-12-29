@@ -2,15 +2,17 @@
 // Its temporary cookie is NOT deployed authentication.
 import {randomUUID,randomBytes,timingSafeEqual} from "node:crypto";
 import {createApprovalService} from "../../supabase/functions/spa-api/stripe-approval.ts";
-import {manualPreviewRoute} from "../../lib/stripe-preview-config.ts";
+import {createIntakeService,parseIntake} from "../../supabase/functions/spa-api/stripe-intake.ts";
+import {manualPreviewRoute,intakePreviewRoute} from "../../lib/stripe-preview-config.ts";
 export const labActor=randomUUID();
 const rpcKeys={
   sg_test_approval_submit:["p_actor","p_id","p_payload"],sg_test_approval_list:["p_actor"],
   sg_test_approval_begin:["p_actor","p_id"],sg_test_approval_finish:["p_actor","p_id","p_success"],
-  sg_test_approval_reject:["p_actor","p_id"],sg_test_approval_issue:["p_actor","p_id","p_hash"],sg_test_approval_resolve:["p_hash"]
+  sg_test_approval_reject:["p_actor","p_id"],sg_test_approval_issue:["p_actor","p_id","p_hash"],sg_test_approval_resolve:["p_hash"],
+  sg_test_intake_submit:["p_id","p_payload","p_hash"],sg_test_intake_read:["p_hash"],sg_test_intake_resolve:["p_hash"]
 };
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-export function createManualLinkLab({q,service,date,hash,report,notificationsRequired=false}){
+export function createManualLinkLab({q,service,date,hash,report,notificationsRequired=false,intakeRequired=false}){
   const token=randomBytes(32).toString("hex"),cookie=randomBytes(32).toString("hex");
   const equal=(a,b)=>typeof a==="string"&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
   const admin=req=>(req.headers.cookie??"").split(";").map(x=>x.trim()).some(x=>equal(x,"sirley_qa_admin="+cookie));
@@ -19,7 +21,7 @@ export function createManualLinkLab({q,service,date,hash,report,notificationsReq
     const value=(await q("select public."+name+"("+keys.map((_,i)=>"$"+(i+1)).join(",")+") as value",keys.map(k=>args[k]))).value;
     return value instanceof Date?value.toISOString():value;
   };
-  const manual=createApprovalService(rpc,service);
+  const manual=createApprovalService(rpc,service,intakeRequired),intake=intakeRequired?createIntakeService(rpc,service):null;
   async function route({path,req,d,reply,res}){
     if(path==="/api/qa/admin-signin"){
       if(!equal(d?.token,token)){reply(403,{error:"UNAUTHORIZED"});return;}
@@ -31,7 +33,16 @@ export function createManualLinkLab({q,service,date,hash,report,notificationsReq
       const notices=(await q("select public.sg_test_notification_list($1) as value",[labActor])).value;
       reply(200,{notices});return;
     }
-    const clean=path.slice("/api/".length),kind=manualPreviewRoute(clean);
+    const clean=path.slice("/api/".length),kind=manualPreviewRoute(clean),intakeAction=intakePreviewRoute(clean);
+    if(intake&&intakeAction==="request"){
+      const parsed=parseIntake(d);
+      if(!parsed||parsed.date!==date||parsed.revision!==1){reply(400,{error:"INVALID_REQUEST"});return;}
+      reply(201,await intake.submit(parsed));report("CUSTOMER_INTAKE_REQUEST=PASS");return;
+    }
+    if(intake&&intakeAction==="status"){
+      if(!d||Object.keys(d).length!==1||typeof d.token!=="string"){reply(404,{error:"NOT_FOUND"});return;}
+      const result=await intake.status(d.token);reply(result?200:404,result??{error:"NOT_FOUND"});return;
+    }
     if(!kind){reply(404,{error:"NOT_FOUND"});return;}
     if(kind==="capability"){
       if(typeof d?.token!=="string"){reply(404,{error:"NOT_FOUND"});return;}

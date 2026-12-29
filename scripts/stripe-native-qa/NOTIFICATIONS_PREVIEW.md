@@ -156,3 +156,14 @@ costs/quotas, idempotency and retry/dead-letter semantics. The capture
 table is intentionally not a production delivery worker or audit retention
 service. All requirements must be tested in an explicitly approved
 isolated deployment before production.
+
+## Windows operator evidence before prioritizing payments
+
+On application commit `1c66c61`, Ferney supplied a Windows PowerShell
+run with all 55 checks PASS (PostgreSQL 17.12, temporary cluster removed).
+Screenshots of the isolated admin panel showed one captured new-request
+notice and then two notices after approval and private link issuance.
+The operator chose to finish payments first; the four/six-notice real
+Sandbox walk-through remains incomplete. No notification recipient
+addresses, provider credentials, raw private links or screenshots are
+committed. See [customer intake](CUSTOMER_INTAKE_PREVIEW.md).

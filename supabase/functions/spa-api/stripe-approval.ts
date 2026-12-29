@@ -10,6 +10,10 @@ export async function capabilityHash(value:string){
   if(!token.test(value))throw new Error("INVALID_CAPABILITY");
   return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value))));
 }
+export async function intakeCapabilityHash(value:string){
+  if(!token.test(value))throw new Error("INVALID_CAPABILITY");
+  return hex(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode("stripe-intake:"+value))));
+}
 function request(value:unknown,id?:string):BookingRequest{
   const d=value as BookingRequest|null;
   if(!d||typeof d!=="object"||!uuid.test(d.requestId)||id!==undefined&&id!==d.requestId||
@@ -18,7 +22,7 @@ function request(value:unknown,id?:string):BookingRequest{
     !["es","en"].includes(d.locale)||!token.test(d.requesterHash)||!Number.isInteger(d.revision))throw new Error("APPROVAL_LEDGER_INVALID");
   return d;
 }
-export function createApprovalService(rpc:Rpc,booking:Booking){
+export function createApprovalService(rpc:Rpc,booking:Booking,intakeEnabled=false){
   const actor=(p_actor:string,p_id:string)=>({p_actor,p_id});
   return {
     submit:(who:string,req:BookingRequest)=>rpc("sg_test_approval_submit",{...actor(who,req.requestId),p_payload:req}),
@@ -48,7 +52,8 @@ export function createApprovalService(rpc:Rpc,booking:Booking){
     },
     async access(secret:string,pay=false){
       if(!token.test(secret))return null;
-      const saved=await rpc("sg_test_approval_resolve",{p_hash:await capabilityHash(secret)});
+      const args={p_hash:await capabilityHash(secret)};
+      const saved=await rpc("sg_test_approval_resolve",args)??(intakeEnabled?await rpc("sg_test_intake_resolve",{p_hash:await intakeCapabilityHash(secret)}):null);
       if(!saved)return null;
       const req=request(saved);
       // Lookup only succeeds for an already approved, bound session.

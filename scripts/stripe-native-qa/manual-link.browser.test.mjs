@@ -94,6 +94,8 @@ try{
   const link=await field.inputValue();assert.match(link,/^http:\/\/127\.0\.0\.1:4242\/sandbox\/payment#[a-f0-9]{64}$/);
   // Customer in an independent profile has no administrative session.
   const customer=await context(),page=await customer.newPage();
+  assert.equal((await fetch(ORIGIN+"/sandbox/request")).status,404);
+  assert.equal((await fetch(ORIGIN+"/api/sandbox/intake/status",{method:"POST",headers:{origin:ORIGIN,"content-type":"application/json"},body:"{}"})).status,404);
   const unauthorized=await fetch(ORIGIN+"/api/sandbox/manual/list",{method:"POST",headers:{origin:ORIGIN,"content-type":"application/json"},body:"{}"});
   assert.equal(unauthorized.status,403);
   const bypass=await fetch(ORIGIN+"/api/sandbox/booking/start",{method:"POST",headers:{origin:ORIGIN,"content-type":"application/json"},body:JSON.stringify({requestId:"01234567-1234-4123-8123-123456789abc"})});

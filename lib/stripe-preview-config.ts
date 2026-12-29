@@ -22,3 +22,13 @@ export function manualPreviewRoute(route:string):"admin"|"capability"|null {
   if(/^sandbox\/manual\/access\/(status|pay)$/.test(route))return "capability";
   return null;
 }
+
+export function intakePreviewAllowed(host:string|null,env:PreviewEnv):boolean {
+  return env("STRIPE_SANDBOX_INTAKE_ENABLED")==="true" && manualPreviewAllowed(host,env);
+}
+export function intakePreviewRoute(route:string):"availability"|"request"|"status"|null {
+  if(route==="sandbox/intake/availability")return "availability";
+  if(route==="sandbox/intake/request")return "request";
+  if(route==="sandbox/intake/status")return "status";
+  return null;
+}
