@@ -39,9 +39,10 @@ async function deliver(e,signing=secret){
   const sig=createHmac("sha256",signing).update(ts+"."+raw).digest("hex");
   return fetch(ORIGIN+"/webhook",{method:"POST",headers:{"stripe-signature":"t="+ts+",v1="+sig},body:raw});
 }
+const notifications=process.argv.includes("--notifications");
 let qa,browser;
 try{
-  qa=await startLocalPreview({secretKey:key,signingSecret:secret,send:mock,manualLinkRequired:true,report:console.log});
+  qa=await startLocalPreview({secretKey:key,signingSecret:secret,send:mock,manualLinkRequired:true,notificationsRequired:notifications,report:console.log});
   const host=process.env.CHROME_PATH;if(!host)throw Error("CHROME_PATH required");
   browser=await chromium.launch({executablePath:host,headless:true,args:["--no-sandbox","--disable-dev-shm-usage"]});
   const context=async()=>{
@@ -67,10 +68,29 @@ try{
   await approve.waitFor();assert.equal(sessions.size,0);
   assert.equal(await operator.getByRole("button",{name:"Generar enlace de pago"}).count(),0);
   console.log("ADMIN_COMPONENT_PENDING_NO_CHECKOUT=PASS");
+  const inbox=operator.getByRole("region",{name:"Notificaciones simuladas"});
+  async function verifyInbox(count,title,times=1){
+    if(!notifications)return;
+    await inbox.getByRole("button",{name:"Actualizar notificaciones"}).click();
+    await inbox.getByText(count+" aviso(s) registrado(s) · últimos 100",{exact:true}).waitFor();
+    assert.equal(await inbox.getByRole("heading",{name:title,exact:true}).count(),times);
+  }
+  if(notifications){
+    await verifyInbox(1,"Nueva solicitud");
+    const denied=await fetch(ORIGIN+"/api/qa/notifications",{method:"POST",headers:{origin:ORIGIN,"content-type":"application/json"},body:"{}"});
+    assert.equal(denied.status,403);
+    const cross=await fetch(ORIGIN+"/api/qa/notifications",{method:"POST",headers:{origin:"https://example.invalid","content-type":"application/json"},body:"{}"});
+    assert.equal(cross.status,403);
+  }else{
+    assert.equal(await inbox.count(),0);
+    const off=await fetch(ORIGIN+"/api/qa/notifications",{method:"POST",headers:{origin:ORIGIN,"content-type":"application/json"},body:"{}"});
+    assert.equal(off.status,404);
+  }
   await approve.click();
   const issue=operator.getByRole("button",{name:"Generar enlace de pago"});await issue.waitFor();
   assert.equal(sessions.size,1);await issue.click();
   const field=operator.getByLabel("Enlace privado de prueba");await field.waitFor();
+  await verifyInbox(2,"Enlace de pago disponible");
   const link=await field.inputValue();assert.match(link,/^http:\/\/127\.0\.0\.1:4242\/sandbox\/payment#[a-f0-9]{64}$/);
   // Customer in an independent profile has no administrative session.
   const customer=await context(),page=await customer.newPage();
@@ -110,6 +130,17 @@ try{
   await operator.getByRole("button",{name:"Actualizar solicitudes"}).click();
   await operator.getByText(/Pagada/).waitFor();
   console.log("ADMIN_COMPONENT_SEES_PAID=PASS");
+  if(notifications){
+    await verifyInbox(4,"Pago confirmado",2);
+    assert.ok(!(await inbox.innerText()).includes(link));
+    await operator.getByLabel("Fecha").fill(qa.date);
+    await operator.getByLabel("Hora (Sterling, VA)").selectOption("10:00");
+    await operator.getByRole("button",{name:"Registrar solicitud"}).click();
+    await operator.getByRole("button",{name:"Rechazar",exact:true}).click();
+    await verifyInbox(6,"Solicitud rechazada");
+    assert.equal(sessions.size,1);
+    console.log("NOTIFICATION_BROWSER_QA=PASS");
+  }
   console.log("MANUAL_LINK_BROWSER_QA=PASS");
 }catch(e){console.error("MANUAL_LINK_BROWSER_QA=FAIL",e?.message);process.exitCode=1;}
 finally{await browser?.close();await qa?.close();}

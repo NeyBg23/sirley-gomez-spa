@@ -10,7 +10,7 @@ const rpcKeys={
   sg_test_approval_reject:["p_actor","p_id"],sg_test_approval_issue:["p_actor","p_id","p_hash"],sg_test_approval_resolve:["p_hash"]
 };
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-export function createManualLinkLab({q,service,date,hash,report}){
+export function createManualLinkLab({q,service,date,hash,report,notificationsRequired=false}){
   const token=randomBytes(32).toString("hex"),cookie=randomBytes(32).toString("hex");
   const equal=(a,b)=>typeof a==="string"&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
   const admin=req=>(req.headers.cookie??"").split(";").map(x=>x.trim()).some(x=>equal(x,"sirley_qa_admin="+cookie));
@@ -25,6 +25,11 @@ export function createManualLinkLab({q,service,date,hash,report}){
       if(!equal(d?.token,token)){reply(403,{error:"UNAUTHORIZED"});return;}
       res.setHeader("Set-Cookie","sirley_qa_admin="+cookie+"; HttpOnly; SameSite=Strict; Path=/");
       reply(200,{ok:true});return;
+    }
+    if(notificationsRequired&&path==="/api/qa/notifications"){
+      if(!admin(req)){reply(403,{error:"UNAUTHORIZED"});return;}
+      const notices=(await q("select public.sg_test_notification_list($1) as value",[labActor])).value;
+      reply(200,{notices});return;
     }
     const clean=path.slice("/api/".length),kind=manualPreviewRoute(clean);
     if(!kind){reply(404,{error:"NOT_FOUND"});return;}

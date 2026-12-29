@@ -33,10 +33,10 @@ async function freePort(){
   await new Promise((ok,no)=>s.close(err=>err?no(err):ok()));
   return p;
 }
-async function bundle(approvalRequired,manualLinkRequired){
+async function bundle(approvalRequired,manualLinkRequired,notificationsRequired){
   const result=await build({entryPoints:[join(HERE,manualLinkRequired?"manual-link-entry.tsx":approvalRequired?"approval-preview-entry.tsx":"local-preview-entry.tsx")],absWorkingDir:REPO,
     bundle:true,platform:"browser",format:"iife",jsx:"automatic",write:false,minify:true,
-    define:{"process.env.NODE_ENV":'"production"'},logLevel:"silent",
+    define:{"process.env.NODE_ENV":'"production"',QA_NOTIFICATIONS:JSON.stringify(notificationsRequired)},logLevel:"silent",
     plugins:[{name:"qa-local-resolve",setup(b){
       b.onResolve({filter:/^@\//},args=>b.resolve(resolve(REPO,args.path.slice(2)),{resolveDir:REPO,kind:args.kind}));
       b.onResolve({filter:/^next\/link$/},()=>({path:join(HERE,"local-link.tsx")}));
@@ -51,8 +51,9 @@ async function body(req){
   try{return JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{throw new Error("INVALID_REQUEST");}
 }
 const html=`<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><meta name="referrer" content="no-referrer"><title>Sirley Gómez Spa – Local Sandbox</title><link rel="stylesheet" href="/qa.css"><script defer src="/qa.js"></script></head><body><div id="root"></div></body></html>`;
-export async function startLocalPreview({secretKey,signingSecret,send=fetch,report=()=>{},approvalRequired=false,manualLinkRequired=false}){
+export async function startLocalPreview({secretKey,signingSecret,send=fetch,report=()=>{},approvalRequired=false,manualLinkRequired=false,notificationsRequired=false}){
   assert.ok(!(approvalRequired&&manualLinkRequired));
+  assert.ok(!notificationsRequired||manualLinkRequired);
   assert.match(secretKey,/^sk_test_[A-Za-z0-9_]+$/);
   assert.match(signingSecret,/^whsec_[A-Za-z0-9_]+$/);
   const root=await mkdtemp(join(tmpdir(),"sirley-local-preview-")),dataDir=join(root,"pgdata");
@@ -92,6 +93,7 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
       if(approvalRequired)await c.query(approvalSchema);
       if(manualLinkRequired){
         await c.query(await sql("supabase/drafts/stripe_sandbox_manual_approvals.sql"));
+        if(notificationsRequired)await c.query(await sql("supabase/drafts/stripe_sandbox_notification_outbox.sql"));
         await c.query("insert into auth.users(id) values($1)",[labActor]);
         await c.query("insert into public.admins(user_id,email) values($1,'qa@example.com')",[labActor]);
       }
@@ -111,10 +113,10 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
     };
     const service=createBookingService(ledger,{secretKey,signingSecret,siteOrigin:ORIGIN,localQa:true},send);
     await service.verifyAccount();report("SANDBOX_ACCOUNT_AND_MODE=PASS");
-    const js=await bundle(approvalRequired,manualLinkRequired);
+    const js=await bundle(approvalRequired,manualLinkRequired,notificationsRequired);
     const css=(await readFile(join(REPO,"app/globals.css"),"utf8")).replace(/^\s*@import[^\r\n]*$/gm,"");
     const hash=createHash("sha256").update("sirley-gomez-spa|0000000000").digest("hex");
-    const manual=manualLinkRequired?createManualLinkLab({q,service,date,hash,report}):null;
+    const manual=manualLinkRequired?createManualLinkLab({q,service,date,hash,report,notificationsRequired}):null;
     const gate=approvalRequired?createApprovalGate({q,run,service,date,hash,report}):null;
     const counts=async()=>q(`select count(*) filter(where ap.status='confirmed')::int as confirmed,
       count(*) filter(where ap.status='cancelled')::int as expired,
@@ -134,6 +136,7 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
           if(r.ok&&["applied","duplicate","review"].includes(data.outcome)){
             const state=await counts();report("BOOKING_CONFIRMED_COUNT="+state.confirmed);
             report("BOOKING_EXPIRED_COUNT="+state.expired);report("BOOKING_PAID_RECEIPTS="+state.paid_events);
+            if(notificationsRequired)report("NOTIFICATION_CAPTURE_COUNT="+(await q("select count(*)::int as n from public.stripe_test_notification_outbox")).n);
           }
           return;
         }
@@ -155,7 +158,7 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
           }
           safeJson(res,200,{slots,revision:1,timezone:"America/New_York"});return;
         }
-        if(manual&&req.method==="POST"&&(path.startsWith("/api/sandbox/manual/")||path==="/api/qa/admin-signin")){
+        if(manual&&req.method==="POST"&&(path.startsWith("/api/sandbox/manual/")||path==="/api/qa/admin-signin"||(notificationsRequired&&path==="/api/qa/notifications"))){
           if(req.headers.origin!==ORIGIN||req.headers["sec-fetch-site"]==="cross-site"){safeJson(res,403,{error:"FORBIDDEN"});return;}
           const d=await body(req);
           await manual.route({path,req,d,res,reply:(status,data)=>safeJson(res,status,data)});return;
@@ -201,17 +204,18 @@ export async function startLocalPreview({secretKey,signingSecret,send=fetch,repo
     report("ISOLATED_POSTGRES=PASS");report("LOCAL_PREVIEW_READY="+ORIGIN+(manual?"/admin/payments":"/sandbox/booking?lang=es"));report("QA_DATE="+date);
     if(gate){report("APPROVAL_GATE=ON");report("OPERATOR_READY="+ORIGIN+"/sandbox/operator");}
     if(manual)report("ADMIN_LINK_GATE=ON");
+    if(notificationsRequired)report("NOTIFICATIONS_SIMULATION=ON");
     return {date,origin:ORIGIN,close,counts,operatorToken:manual?.token??gate?.token};
   }catch(e){await close().catch(()=>{});throw e;}
 }
 if(import.meta.main){
-  if(process.argv.length!==3||!["--sandbox","--approval-sandbox","--admin-link-sandbox"].includes(process.argv[2])||process.stdin.isTTY){
+  if(process.argv.length!==3||!["--sandbox","--approval-sandbox","--admin-link-sandbox","--notifications-sandbox"].includes(process.argv[2])||process.stdin.isTTY){
     console.error("STOP: run with --sandbox and two private keys via stdin.");process.exitCode=1;
   }else{
     try{
       const keys=readFileSync(0,"utf8").trim().split(/\r?\n/);
       if(keys.length!==2)throw new Error("PRIVATE_INPUT_REQUIRED");
-      const qa=await startLocalPreview({secretKey:keys[0].trim(),signingSecret:keys[1].trim(),approvalRequired:process.argv[2]==="--approval-sandbox",manualLinkRequired:process.argv[2]==="--admin-link-sandbox",report:console.log});
+      const qa=await startLocalPreview({secretKey:keys[0].trim(),signingSecret:keys[1].trim(),approvalRequired:process.argv[2]==="--approval-sandbox",manualLinkRequired:["--admin-link-sandbox","--notifications-sandbox"].includes(process.argv[2]),notificationsRequired:process.argv[2]==="--notifications-sandbox",report:console.log});
       if(qa.operatorToken)console.log("PRIVATE_OPERATOR_TOKEN="+qa.operatorToken+" (local only; do not share)");
       console.log("Use only the synthetic form data and Stripe test card. Keep this terminal open.");
       let stopping=false;process.on("SIGINT",async()=>{if(stopping)return;stopping=true;try{await qa.close();}catch{console.error("LOCAL_CLEANUP=FAIL");process.exitCode=1;}});

@@ -54,11 +54,12 @@ fails, the temporary database is retained for diagnosis rather than
 deleting active database files. Hard process termination can interrupt
 cleanup; never point this runner at another cluster.
 The automatic booking extension now runs within the same native cluster.
-Expect `NATIVE_CONCURRENCY_CHECKS=45` (the original 35 plus 10 manual
-approval and capability checks) and
+Expect `NATIVE_CONCURRENCY_CHECKS=55` (35 earlier checks, 10 manual
+approval/capability checks, and 10 notification checks) and
 `NATIVE_CONCURRENCY_QA=PASS`. See [booking design](BOOKING.md) and
 [preview adapter/test evidence](PREVIEW.md), and the current
-[admin and customer link milestone](ADMIN_LINK_PREVIEW.md).
+[admin and customer link milestone](ADMIN_LINK_PREVIEW.md). See also
+[local notification simulation](NOTIFICATIONS_PREVIEW.md).
 
 ## Recorded baseline (2026-12-28)
 
